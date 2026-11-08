@@ -6,6 +6,7 @@ if {[file exists flows.xpr]} {
 } else {
     create_project -force flows . -part XCU50-FSVH2104-2-E
     set_property board_part xilinx.com:au50:part0:1.3 [current_project]
+    config_ip_cache -use_cache_location ../../sharedIpCache
     create_ip -name pcie4c_uscale_plus -vendor xilinx.com -library ip -version 1.0 -module_name PCIEBlock
     set_property -dict [list \
         CONFIG.PF0_LINK_STATUS_SLOT_CLOCK_CONFIG {false} \

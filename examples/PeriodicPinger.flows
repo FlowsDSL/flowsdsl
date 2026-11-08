@@ -7,7 +7,7 @@ struct SetIntervalCommand {
 
 oneof BlankOrSetIntervalCommand { Blank, SetIntervalCommand }
 
-transform PingSenderTransform (NetworkOut: Network32Word, MessageFromHost: BlankOrSetIntervalCommand) {
+transform PingSenderTransform (NetworkOut: Network32Word, Inbox: BlankOrSetIntervalCommand) {
     Bit[32] Counter = 0;
     Bit[32] Interval = 32226562;
     while (true) {
@@ -18,12 +18,11 @@ transform PingSenderTransform (NetworkOut: Network32Word, MessageFromHost: Blank
             step;
         }
         step;
-        if (MessageFromHostReader is SetIntervalCommand) {
+        if (InboxWord is SetIntervalCommand) {
             Counter = 0;
-            Interval = MessageFromHostReader.SetIntervalCommand.Interval;
-            MessageFromHostPop = 1;
+            Interval = InboxWord.SetIntervalCommand.Interval;
+            InboxReady = 1;
         }
-        step;
         BlockingPush(where: NetworkOut, what: Network32Word{Data: 0x00005e00, ByteCount: 4, Last: 0});
         BlockingPush(where: NetworkOut, what: Network32Word{Data: 0x53010000, ByteCount: 4, Last: 0});
         BlockingPush(where: NetworkOut, what: Network32Word{Data: 0x5e005302, ByteCount: 4, Last: 0});
@@ -43,10 +42,13 @@ transform PingSenderTransform (NetworkOut: Network32Word, MessageFromHost: Blank
     }
 }
 
+
 system {
     instance PingSender: PingSenderTransform;
     /* Native module connecting to Ethernet port */
     wire with backpressure PingSender.NetworkOut -> Ethernet.Send;
     /* and to PCIe host message dispatcher */
-    queue HostMessageRouter.ToPingSender -> PingSender.MessageFromHost;
+    instance PingSenderInbox: Queue;
+    wire HostMessageRouter.ToPingSenderInbox -> PingSenderInbox.Producer;
+    wire with backpressure PingSenderInbox.Consumer -> PingSender.Inbox;
 }

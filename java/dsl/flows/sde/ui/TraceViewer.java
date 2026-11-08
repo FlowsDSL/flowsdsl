@@ -286,7 +286,7 @@ public class TraceViewer {
             if (field.name.equals("Value")) {
                 typeIndex = field.type;
                 type = types[typeIndex];
-                arraySize = field.arraySize;
+                arraySize = field.arraySize != -1 ? field.arraySize : 1;
             }
         }
         if (type instanceof BitType) {

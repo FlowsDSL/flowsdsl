@@ -4,10 +4,9 @@
 package dsl.flows.sde.models;
 
 import dsl.flows.sde.parser.SourceFilenameAndLocationRange;
-import dsl.flows.sde.models.types.TypeReference;
 
 public class Connection {
-    public enum Kind {Wire, WireWithBackpressure, Queue}
+    public enum Kind {Wire, WireWithBackpressure}
 
     public record ChannelRange(int start, int end) {
     }
@@ -17,7 +16,7 @@ public class Connection {
         public final String instanceName;
         public final String portGroupName;
         public Instance resolvedInstance;
-        public Transform.PortGroup resolvedPortGroup;
+        public PortGroup resolvedPortGroup;
 
         public Endpoint(SourceFilenameAndLocationRange locationRange, String instanceName, String portGroupName) {
             this.locationRange = locationRange;
@@ -31,8 +30,6 @@ public class Connection {
     public final Endpoint source;
     public final Endpoint destination;
     public ChannelRange fromCoreChannelRange;
-    public TypeReference fromCoreNonBlankType;
-    public TypeReference toCoreNonBlankType;
 
     public Connection(SourceFilenameAndLocationRange locationRange, Kind kind, Endpoint source, Endpoint destination) {
         this.locationRange = locationRange;
@@ -41,8 +38,7 @@ public class Connection {
         this.destination = destination;
     }
 
-    public String getFullName() {
-        return source.instanceName + "_" + source.portGroupName + "_" + destination.instanceName + "_" +
-                destination.portGroupName;
+    public String getFullSourceName() {
+        return source.instanceName + "_" + source.portGroupName;
     }
 }

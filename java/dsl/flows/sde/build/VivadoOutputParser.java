@@ -33,7 +33,7 @@ class VivadoOutputParser {
         int start = position;
         while (position < input.length()) {
             char ch = input.charAt(position);
-            if (ch != '_' && !Character.isLetter(input.charAt(position))) {
+            if (!(ch == '_' || Character.isLetter(ch) || Character.isDigit(ch))) {
                 break;
             }
             position++;
@@ -67,10 +67,16 @@ class VivadoOutputParser {
         if (!expect('[')) {
             return null;
         }
-        String variableName = parseWord();
-        Integer lineNumber = parseInt();
-        SourceLocation location;
-        if (lineNumber != null) {
+        if (position == input.length()) {
+            return null;
+        }
+        char ch = input.charAt(position);
+        if (ch == 'A') {
+            position++;
+            Integer lineNumber = parseInt();
+            if (lineNumber == null) {
+                return null;
+            }
             if (!expect('_')) {
                 return null;
             }
@@ -78,13 +84,16 @@ class VivadoOutputParser {
             if (positionNumber == null) {
                 return null;
             }
-            location = new SourceLocation(lineNumber - 1, positionNumber - 1);
-        } else {
-            location = null;
+            SourceLocation location = new SourceLocation(lineNumber - 1, positionNumber - 1);
+            if (!expect(']')) {
+                return null;
+            }
+            return new BuildResultParser.ParseRegisterResult(instanceName, "A", location);
         }
-        if (!expect(']')) {
-            return null;
+        if (ch == 'S') {
+            String variableName = parseWord();
+            return new BuildResultParser.ParseRegisterResult(instanceName, variableName, null);
         }
-        return new BuildResultParser.ParseRegisterResult(instanceName, variableName, location);
+        return null;
     }
 }

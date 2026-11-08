@@ -28,7 +28,7 @@ public final class Generator {
         copy("tcl/Compile.tcl", outputDirectory + "/Compile.tcl");
         copy("verilog/Top.sv", outputDirectory + "/Top.sv");
         copy("verilog/FlashProgrammerBridge.sv", outputDirectory + "/FlashProgrammerBridge.sv");
-        copy("verilog/BlockRam.sv", outputDirectory + "/BlockRam.sv");
+        copy("verilog/RandomAccessMemory.sv", outputDirectory + "/RandomAccessMemory.sv");
         copy("verilog/ScramblerUnscrambler.sv", outputDirectory + "/ScramblerUnscrambler.sv");
         copy("verilog/CRC.sv", outputDirectory + "/CRC.sv");
         copy("verilog/Queue.sv", outputDirectory + "/Queue.sv");
@@ -59,7 +59,7 @@ public final class Generator {
 
     public static String getAllFiles(CompilationElements architecture) {
         StringBuilder allSourceFiles = new StringBuilder(
-                "Top.sv Types.sv EthernetPCSAndMAC.sv CRC.sv ScramblerUnscrambler.sv FlashProgrammerBridge.sv Core.sv BlockRam.sv HostMessageRouterTransform.sv CMSBridgeTransform.sv Queue.sv");
+                "Top.sv Types.sv EthernetPCSAndMAC.sv CRC.sv ScramblerUnscrambler.sv FlashProgrammerBridge.sv Core.sv RandomAccessMemory.sv HostMessageRouterTransform.sv CMSBridgeTransform.sv Queue.sv");
         for (Map.Entry<String, Transform> entry : architecture.transforms.entrySet()) {
             if (entry.getValue().body != null && entry.getValue().isInstantiated) {
                 allSourceFiles.append(' ').append(entry.getKey()).append(".sv");
@@ -77,12 +77,9 @@ public final class Generator {
             }
             counter++;
         }
-        for (String innerEntry : compilationElements.systemArchitecture.instances.keySet()) {
-            consumer.accept(innerEntry, counter++);
-        }
-        for (Connection connection : compilationElements.systemArchitecture.connections) {
-            if (connection.kind == Connection.Kind.Queue) {
-                consumer.accept(connection.getFullName(), counter++);
+        for (Map.Entry<String, Instance> entry : compilationElements.systemArchitecture.instances.entrySet()) {
+            if (entry.getValue().resolvedTransform.errorPort != null) {
+                consumer.accept(entry.getKey(), counter++);
             }
         }
         return counter;
@@ -90,12 +87,12 @@ public final class Generator {
 
     static String getVersionTerminal(VersionTerminal terminal, VariableOrPort variableOrPort) {
         if (terminal instanceof VersionTerminalInputPort) {
-            return ((Transform.Port) variableOrPort).name;
+            return ((Port) variableOrPort).name;
         } else if (terminal instanceof VersionTerminalBeginningOfCycle) {
             if (variableOrPort instanceof StatementVariableDeclaration) {
                 return "Current." + variableOrPort.getName();
             }
-            if (variableOrPort instanceof Transform.Port) {
+            if (variableOrPort instanceof Port) {
                 return "0";
             }
         } else if (terminal instanceof VersionTerminalMerged cast) {

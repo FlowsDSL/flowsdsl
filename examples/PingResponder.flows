@@ -73,10 +73,10 @@ transform PingResponderReceiver (Network: Network32Word, HeaderQueue: BlankOrRes
 transform PingResponderSender (Network: Network32Word, HeaderQueue: BlankOrResponderHeader, BodyQueue: BlankOrBodyWord) {
     while (true) {
         /* Check if there's entry in header queue */
-        if (HeaderQueueReader is ResponderHeader) {
+        if (HeaderQueueWord is ResponderHeader) {
             /* If there is, copy it to local variable and pop it off the queue */
-            ResponderHeader Header = HeaderQueueReader.ResponderHeader;
-            HeaderQueuePop = 1;
+            ResponderHeader Header = HeaderQueueWord.ResponderHeader;
+            HeaderQueueReady = 1;
             /* Calculate checksums
              * IP checksum is calculated from scratch
              * 0x5501 is 0x4500 (version+header length) + 0x1000 (time to live) + 0x0001 (ICMP protocol). Identification and flags header fields are 0
@@ -112,9 +112,13 @@ transform PingResponderSender (Network: Network32Word, HeaderQueue: BlankOrRespo
 system {
     instance Receiver: PingResponderReceiver;
     instance Sender: PingResponderSender;
+    instance HeaderQueue: Queue;
+    instance BodyQueue: Queue(capacity: 16);
     /* Native module connecting to Ethernet port */
     wire Ethernet.Receive -> Receiver.Network;
-    queue Receiver.HeaderQueue -> Sender.HeaderQueue;
-    queue Receiver.BodyQueue -> Sender.BodyQueue;
+    wire with backpressure Receiver.HeaderQueue -> HeaderQueue.Producer;
+    wire with backpressure HeaderQueue.Consumer -> Sender.HeaderQueue;
+    wire with backpressure Receiver.BodyQueue -> BodyQueue.Producer;
+    wire with backpressure BodyQueue.Consumer -> Sender.BodyQueue;
     wire with backpressure Sender.Network -> Ethernet.Send;
 }

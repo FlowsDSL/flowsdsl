@@ -3,8 +3,8 @@
 
 package dsl.flows.sde.models.statements;
 
+import dsl.flows.sde.models.PortGroup;
 import dsl.flows.sde.parser.SourceFilenameAndLocationRange;
-import dsl.flows.sde.models.Transform;
 import dsl.flows.sde.models.expressions.Expression;
 
 public class StatementMacroPush extends StatementMacro {
@@ -15,7 +15,7 @@ public class StatementMacroPush extends StatementMacro {
     public final Kind kind;
     public final String portGroupName;
     public final Expression what;
-    public Transform.PortGroup portGroupResolved;
+    public PortGroup portGroupResolved;
 
     public StatementMacroPush(SourceFilenameAndLocationRange locationRange, Kind kind, String portGroupName,
                               Expression what, int id) {

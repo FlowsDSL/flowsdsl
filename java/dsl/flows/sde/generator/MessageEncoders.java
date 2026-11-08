@@ -91,7 +91,8 @@ public class MessageEncoders {
         Instance hostMessageRouter = compilationElements.systemArchitecture.hostMessageRouter;
         for (Connection connection : hostMessageRouter.connectionsWithInstanceAsDestination) {
             headerBuilderA.append("        virtual void ReceiveMessageFrom").append(connection.source.instanceName)
-                    .append("(const ").append(connection.fromCoreNonBlankType.name).append("&) = 0;\n");
+                    .append("(const ").append(connection.source.resolvedPortGroup.nonBlankTypeReference.name)
+                    .append("&) = 0;\n");
         }
         headerBuilderA.append("    };\n");
         StringBuilder implementationBuilderA = new StringBuilder(
@@ -141,7 +142,7 @@ public class MessageEncoders {
                     tracingSchemaIndex);
         }
         for (Connection connection : hostMessageRouter.connectionsWithInstanceAsDestination) {
-            collectTraceTypes(types, connection.fromCoreNonBlankType, tracingSchemaIndex);
+            collectTraceTypes(types, connection.source.resolvedPortGroup.nonBlankTypeReference, tracingSchemaIndex);
         }
         if (compilationElements.includeTracing) {
             implementationBuilderC.append("""
@@ -193,7 +194,8 @@ public class MessageEncoders {
                     .append(hostMessageRouter.connectionsWithInstanceAsDestination.size()).append(");\n");
             for (Connection connection : hostMessageRouter.connectionsWithInstanceAsDestination) {
                 implementationBuilderC.append("    layoutSerializer.serializeIntegerBody(")
-                        .append(tracingSchemaIndex.get(connection.fromCoreNonBlankType.name)).append(");\n");
+                        .append(tracingSchemaIndex.get(connection.source.resolvedPortGroup.nonBlankTypeReference.name))
+                        .append(");\n");
                 implementationBuilderC.append("    layoutSerializer.serializeIntegerBody(")
                         .append(connection.fromCoreChannelRange.end()).append(");\n");
             }
@@ -203,7 +205,8 @@ public class MessageEncoders {
                     """);
         }
         for (Connection connection : hostMessageRouter.connectionsWithInstanceAsSource) {
-            collectTraceTypes(types, connection.toCoreNonBlankType, tracingSchemaIndex);
+            collectTraceTypes(types, connection.destination.resolvedPortGroup.nonBlankTypeReference,
+                    tracingSchemaIndex);
         }
         headerBuilderB.append("""
                 public:
@@ -214,7 +217,7 @@ public class MessageEncoders {
                 """);
         for (Connection connection : hostMessageRouter.connectionsWithInstanceAsSource) {
             headerBuilderB.append("    void SendTo").append(connection.destination.instanceName).append("(const ")
-                    .append(connection.toCoreNonBlankType.name).append("&);\n");
+                    .append(connection.destination.resolvedPortGroup.nonBlankTypeReference.name).append("&);\n");
         }
         headerBuilderB.append("""
                     static const char* GetErrorDescription(Error error);
@@ -283,7 +286,7 @@ public class MessageEncoders {
                             connection.fromCoreChannelRange.end()).append("; ReportReceiverField.bitPosition = ")
                     .append(compilationElements.systemArchitecture.fromCoreChannelLayout.channelWidth())
                     .append("; listener.ReceiveMessageFrom").append(connection.source.instanceName)
-                    .append("(deserialize").append(connection.fromCoreNonBlankType.name)
+                    .append("(deserialize").append(connection.source.resolvedPortGroup.nonBlankTypeReference.name)
                     .append("FromHardware()); break; }\n");
         }
         implementationBuilderB.append("""
@@ -430,7 +433,8 @@ public class MessageEncoders {
                 .append("); CommandSenderField.flush(); }\n");
         for (Connection connection : hostMessageRouter.connectionsWithInstanceAsSource) {
             implementationBuilderB.append("void FpgaIO::SendTo").append(connection.destination.instanceName)
-                    .append("(const ").append(connection.toCoreNonBlankType.name).append("& value) {\n");
+                    .append("(const ").append(connection.destination.resolvedPortGroup.nonBlankTypeReference.name)
+                    .append("& value) {\n");
             implementationBuilderB.append("  CommandSenderField.write(")
                     .append(connection.destination.resolvedInstance.toCoreDestinationIndex).append(", ")
                     .append(compilationElements.systemArchitecture.toCoreDestinationBits).append(");\n");
@@ -479,13 +483,15 @@ public class MessageEncoders {
             for (Connection connection : hostMessageRouter.connectionsWithInstanceAsSource) {
                 addIntegerToDigest(digest, connection.destination.instanceName.length());
                 digest.update(connection.destination.instanceName.getBytes(StandardCharsets.UTF_8));
-                addIntegerToDigest(digest, tracingSchemaIndex.get(connection.toCoreNonBlankType.name));
+                addIntegerToDigest(digest,
+                        tracingSchemaIndex.get(connection.destination.resolvedPortGroup.nonBlankTypeReference.name));
             }
             addIntegerToDigest(digest, hostMessageRouter.connectionsWithInstanceAsDestination.size());
             for (Connection connection : hostMessageRouter.connectionsWithInstanceAsDestination) {
                 addIntegerToDigest(digest, connection.source.instanceName.length());
                 digest.update(connection.source.instanceName.getBytes(StandardCharsets.UTF_8));
-                addIntegerToDigest(digest, tracingSchemaIndex.get(connection.fromCoreNonBlankType.name));
+                addIntegerToDigest(digest,
+                        tracingSchemaIndex.get(connection.source.resolvedPortGroup.nonBlankTypeReference.name));
             }
             Generator.enumerateErrorCodes(false, (errorName, errorValue) -> {
                 addIntegerToDigest(digest, errorName.length());

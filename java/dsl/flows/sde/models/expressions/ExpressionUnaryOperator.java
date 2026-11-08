@@ -8,7 +8,7 @@ import dsl.flows.sde.parser.SourceFilenameAndLocationRange;
 import java.util.function.Consumer;
 
 public class ExpressionUnaryOperator extends Expression {
-    public enum Kind {BitwiseNot, LogicalNot}
+    public enum Kind {BitwiseNot, BooleanNot}
 
     public final Kind kind;
     public final Expression sub;

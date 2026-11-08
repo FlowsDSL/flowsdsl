@@ -3,6 +3,9 @@
 
 package dsl.flows.sde.compiler;
 
+import dsl.flows.sde.models.Port;
+import dsl.flows.sde.models.PortDirection;
+import dsl.flows.sde.models.PortGroup;
 import dsl.flows.sde.models.Transform;
 import dsl.flows.sde.models.expressions.ExpressionConstant;
 import dsl.flows.sde.models.statements.*;
@@ -24,11 +27,11 @@ public class SuccessorAndPredecessorListBuilder {
         LinkedList<StatementIfWhile> thenList = new LinkedList<>();
         LinkedList<StatementIfWhile> elseList = new LinkedList<>();
         buildSuccessorAndPredecessorLists(transform.body, unconditional, thenList, elseList, null, null);
-        for (Transform.PortGroup portGroup : transform.portGroups) {
-            if (portGroup.portA != null && portGroup.portA.direction == Transform.Direction.Output) {
+        for (PortGroup portGroup : transform.portGroups) {
+            if (portGroup.portA != null && portGroup.portA.direction == PortDirection.Output) {
                 transform.variablesOrPorts.add(portGroup.portA);
             }
-            if (portGroup.portB != null && portGroup.portB.direction == Transform.Direction.Output) {
+            if (portGroup.portB != null && portGroup.portB.direction == PortDirection.Output) {
                 transform.variablesOrPorts.add(portGroup.portB);
             }
         }
@@ -129,7 +132,7 @@ public class SuccessorAndPredecessorListBuilder {
                         if (castExpression.resolvedAssignmentTarget instanceof StatementVariableDeclaration castVariable) {
                             castVariable.assignments.add(castExpression);
                         }
-                        if (castExpression.resolvedAssignmentTarget instanceof Transform.Port castPort) {
+                        if (castExpression.resolvedAssignmentTarget instanceof Port castPort) {
                             castPort.assignments.add(castExpression);
                         }
                     }

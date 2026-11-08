@@ -46,7 +46,7 @@ sequential path that every bit of `Multiplied` register must travel in order to 
 
 <img src="before.svg" width="1290" height="914"/>
 
-Flows maps the message from Vivado back to the source code and points to the path that takes longer than one clock cycle 
+Flows maps the message from Vivado back to the source code and points to the path that takes longer than one clock cycle
 at 322 MHz allows. This shows the key idea of Flows - simply moving `step` statement one line up moves the part of
 computation (second multiplication) to the next cycle while preserving the correctness.
 

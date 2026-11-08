@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Flows author <flows.dsl@proton.me>
+
+struct MultiplyRequest { A: Bit[32]; B: Bit[32]; }
+struct GCDRequest { A: Bit[32]; B: Bit[32]; }
+oneof CalculatorRequest { MultiplyRequest, GCDRequest }
+oneof BlankOrCalculatorRequest { Blank, CalculatorRequest }
+struct CalculatorResult { Value: Bit[32]; }
+oneof BlankOrCalculatorResult { Blank, CalculatorResult }
+
+transform CalculatorTransform (Inbox: BlankOrCalculatorRequest, Response: BlankOrCalculatorResult) {
+    while (true) {
+        CalculatorRequest Request = MultiplyRequest{};
+        BlockingPop(where: Inbox, what: Request);
+        if (Request is MultiplyRequest) {
+            Bit[32] Product = 0;
+            Bit[32] MultiplyA = Request.MultiplyRequest.A;
+            Bit[32] MultiplyB = Request.MultiplyRequest.B;
+            step;
+            while (MultiplyB != 0) {
+                if (Slice(whole: MultiplyB, offsetInBits: 0, countInBits: 1) == 1) {
+                    Product = Product + MultiplyA;
+                }
+                MultiplyA = MultiplyA << 1;
+                MultiplyB = MultiplyB >> 1;
+                step;
+            }
+            Response = CalculatorResult{Value: Product};
+        } else {
+            if (Request is GCDRequest) {
+                Bit[32] GCDA = Request.GCDRequest.A;
+                Bit[32] GCDB = Request.GCDRequest.B;
+                if (GCDA != 0 && GCDB != 0) {
+                    step;
+                    while (GCDA != GCDB) {
+                        if (GCDA > GCDB) {
+                            GCDA = GCDA-GCDB;
+                        } else {
+                            GCDB = GCDB-GCDA;
+                        }
+                        step;
+                    }
+                }
+                Response = CalculatorResult{Value: GCDA | GCDB};
+            }
+        }
+        step;
+    }
+}
+
+system {
+    instance Calculator: CalculatorTransform;
+    instance CalculatorInbox: Queue;
+    wire HostMessageRouter.ToCalculatorInbox -> CalculatorInbox.Producer;
+    wire with backpressure CalculatorInbox.Consumer -> Calculator.Inbox;
+    wire Calculator.Response -> HostMessageRouter.FromCalculator;
+}

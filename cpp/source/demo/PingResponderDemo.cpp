@@ -10,7 +10,7 @@ struct PrintingListener : fpga::FpgaIO::Listener
     void HandleError(fpga::FpgaIO::Error error) override
     {
         std::string description{fpga::FpgaIO::GetErrorDescription(error)};
-        printf("received error: %s\n", description.c_str());
+        printf("Received error: %s\n", description.c_str());
     }
 
     void ReceiveMessageFromCMSBridge(const fpga::CMSReadResponse& response) override

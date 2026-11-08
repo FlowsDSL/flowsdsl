@@ -11,13 +11,13 @@ module Queue
 
     (
         input wire Clock,
-        input wire Reset,
-        output wire Ready,
-        input wire[ELEMENT_SIZE-1:0] PushElement,
-        input wire PushValid,
-        output wire HasElement,
-        output wire[ELEMENT_SIZE-1:0] Front,
-        input wire Pop,
+        input wire SystemReset,
+        input wire ErrorResetIn,
+        output wire AlmostFull,
+        output wire ProducerReady,
+        input wire[ELEMENT_SIZE:0] ProducerWord,
+        input wire ConsumerReady,
+        output wire[ELEMENT_SIZE:0] ConsumerWord,
         output bit Error
     );
 
@@ -41,12 +41,15 @@ logic WriteEnable;
 logic[ELEMENT_SIZE-1:0] ReadData;
 logic[ADDRESS_WIDTH-1:0] QueueSize;
 
-assign Ready = Current.Ready;
+assign ProducerReady = Current.Ready;
 assign QueueSize = Current.WritePointer-Current.ReadPointer;
+assign AlmostFull = QueueSize >= ADDRESS_WIDTH'(-4);
 
-BlockRam #(.DATA_WIDTH(ELEMENT_SIZE), .ADDRESS_WIDTH(ADDRESS_WIDTH)) Storage (.Clock(Clock),
-    .ReadEnable(ReadEnable), .ReadAddress(Current.ReadPointer), .ReadData(ReadData),
-    .WriteEnable(WriteEnable), .WriteAddress(Current.WritePointer), .WriteData(PushElement));
+wire Ignored;
+
+RandomAccessMemory #(.VALUE_WIDTH(ELEMENT_SIZE), .ADDRESS_WIDTH(ADDRESS_WIDTH)) Storage (.Clock(Clock),
+    .ReadRequest({ReadEnable, Current.ReadPointer}), .ReadResponse({Ignored, ReadData}),
+    .WriteRequest({WriteEnable, Current.WritePointer, ProducerWord[0+:ELEMENT_SIZE]}));
 
 always_comb
 begin
@@ -54,15 +57,11 @@ begin
     Initial.Ready = 1;
     Next = Current;
     Next.ReadData = ReadData;
-    Next.Ready = QueueSize < ADDRESS_WIDTH'(-4);
+    Next.Ready = QueueSize < ADDRESS_WIDTH'(-2);
     WriteEnable = 0;
     Error = 0;
-    if (Pop)
+    if (ConsumerReady)
     begin
-        if (!Next.ValidA)
-        begin
-            Error = 1;
-        end
         Next.ElementA = Next.ElementB;
         Next.ElementB = Next.ElementC;
         Next.ValidA = Next.ValidB;
@@ -88,9 +87,9 @@ begin
         end
     end
     ReadEnable = (Current.ReadPointer != Current.WritePointer) & (!Next.ValidB | (!Current.RequestedRead[0] & !Next.ValidC));
-    if (PushValid)
+    if (ProducerWord[ELEMENT_SIZE])
     begin
-        if (QueueSize != ADDRESS_WIDTH'(-1))
+        if (Current.Ready)
         begin
             if (Current.ReadPointer != Current.WritePointer || Current.RequestedRead[0])
             begin
@@ -100,17 +99,17 @@ begin
             begin
                 if (!Next.ValidA)
                 begin
-                    Next.ElementA = PushElement;
+                    Next.ElementA = ProducerWord[0+:ELEMENT_SIZE];
                     Next.ValidA = 1;
                 end
                 else if (!Next.ValidB)
                 begin
-                    Next.ElementB = PushElement;
+                    Next.ElementB = ProducerWord[0+:ELEMENT_SIZE];
                     Next.ValidB = 1;
                 end
                 else if (!Next.ValidC)
                 begin
-                    Next.ElementC = PushElement;
+                    Next.ElementC = ProducerWord[0+:ELEMENT_SIZE];
                     Next.ValidC = 1;
                 end
                 else
@@ -128,12 +127,11 @@ begin
     Next.ReadPointer = Current.ReadPointer + ReadEnable;
     Next.WritePointer = Current.WritePointer + WriteEnable;
 end
-assign HasElement = Current.ValidA;
-assign Front = Current.ElementA;
+assign ConsumerWord = {Current.ValidA, Current.ElementA};
 
 always_ff @(posedge Clock)
 begin
-    Current <= Reset ? Initial : Next;
+    Current <= (SystemReset | ErrorResetIn) ? Initial : Next;
 end
 
 endmodule

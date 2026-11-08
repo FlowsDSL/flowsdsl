@@ -414,8 +414,7 @@ public class FlowsParser {
 
     private Expression parseSimpleBinaryOperatorChain(IdGenerator idGenerator, TokenName nameToConsume,
                                                       EnumMap<TokenPunctuation.Kind, ExpressionBinaryOperator.Kind> map,
-                                                      BinaryOperatorLevel next)
-            throws ParseException {
+                                                      BinaryOperatorLevel next) throws ParseException {
         SourceLocation start = nextToken.sourceLocation;
         Expression result = next.parse(idGenerator, nameToConsume);
         while (true) {
@@ -448,7 +447,8 @@ public class FlowsParser {
                         result, checkedType, idGenerator.generateId());
                 continue;
             }
-            Expression newResult = parseSimpleBinaryOperationLink(idGenerator, start, OPERATORS_PRECEDENCE_5, this::parseExpression4, result);
+            Expression newResult = parseSimpleBinaryOperationLink(idGenerator, start, OPERATORS_PRECEDENCE_5,
+                    this::parseExpression4, result);
             if (newResult == null) {
                 return result;
             }
@@ -532,7 +532,7 @@ public class FlowsParser {
                 Expression sub = parseExpression7(idGenerator, null);
                 return new ExpressionUnaryOperator(
                         new SourceFilenameAndLocationRange(filename, start, lastTokenEndLocation),
-                        cast.kind == TokenPunctuation.Kind.Exclamation ? ExpressionUnaryOperator.Kind.LogicalNot :
+                        cast.kind == TokenPunctuation.Kind.Exclamation ? ExpressionUnaryOperator.Kind.BooleanNot :
                                 ExpressionUnaryOperator.Kind.BitwiseNot, sub, idGenerator.generateId());
             }
             case TokenIntegerLiteral cast -> {
@@ -682,7 +682,7 @@ public class FlowsParser {
         consumeNextToken();
         String name = expectName();
         expectPunctuation(TokenPunctuation.Kind.OpeningRoundBracket);
-        LinkedList<Transform.PortGroup> portGroups = new LinkedList<>();
+        LinkedList<PortGroup> portGroups = new LinkedList<>();
         if (!(nextToken instanceof TokenPunctuation cast && cast.kind == TokenPunctuation.Kind.ClosingRoundBracket)) {
             parseTransformPortGroup(portGroups);
             while (nextToken instanceof TokenPunctuation cast && cast.kind == TokenPunctuation.Kind.Comma) {
@@ -698,6 +698,13 @@ public class FlowsParser {
         if (result.transforms.put(name, transform) != null) {
             throwParseException("Transform '" + name + "' is redefined");
         }
+    }
+
+    private void parseInstanceParameter(TreeMap<String, Long> parameters) throws ParseException {
+        String parameterName = expectName();
+        expectPunctuation(TokenPunctuation.Kind.Colon);
+        long value = expectInteger();
+        parameters.put(parameterName, value);
     }
 
     private Connection.Endpoint parseConnectionEndpoint() throws ParseException {
@@ -724,10 +731,22 @@ public class FlowsParser {
                     String name = expectName();
                     expectPunctuation(TokenPunctuation.Kind.Colon);
                     String transformName = expectName();
+                    TreeMap<String, Long> parameters = new TreeMap<>();
+                    if (nextToken instanceof TokenPunctuation castPunctuation &&
+                            castPunctuation.kind == TokenPunctuation.Kind.OpeningRoundBracket) {
+                        consumeNextToken();
+                        parseInstanceParameter(parameters);
+                        while (nextToken instanceof TokenPunctuation castPunctuationInner &&
+                                castPunctuationInner.kind == TokenPunctuation.Kind.Comma) {
+                            consumeNextToken();
+                            parseInstanceParameter(parameters);
+                        }
+                        expectPunctuation(TokenPunctuation.Kind.ClosingRoundBracket);
+                    }
                     expectPunctuation(TokenPunctuation.Kind.Semicolon);
                     if (instances.put(name, new Instance(
                             new SourceFilenameAndLocationRange(filename, instanceStart, lastTokenEndLocation),
-                            transformName)) != null) {
+                            transformName, parameters)) != null) {
                         throwParseException("Instance '" + name + "' is redefined");
                     }
                 }
@@ -744,10 +763,6 @@ public class FlowsParser {
                     } else {
                         parseConnection(connections, Connection.Kind.Wire);
                     }
-                }
-                case TokenKeyword cast when cast.kind == TokenKeyword.Kind.Queue -> {
-                    consumeNextToken();
-                    parseConnection(connections, Connection.Kind.Queue);
                 }
                 case null, default -> throwParseException("Expecting instance or connection");
             }
@@ -771,13 +786,13 @@ public class FlowsParser {
                         kind, source, destination));
     }
 
-    private void parseTransformPortGroup(LinkedList<Transform.PortGroup> portGroups) throws ParseException {
+    private void parseTransformPortGroup(LinkedList<PortGroup> portGroups) throws ParseException {
         SourceLocation start = nextToken.sourceLocation;
         String name = expectName();
         expectPunctuation(TokenPunctuation.Kind.Colon);
         TypeReference typeReference = parseTypeReference(null);
         portGroups.add(
-                new Transform.PortGroup(new SourceFilenameAndLocationRange(filename, start, lastTokenEndLocation), name,
+                new PortGroup(new SourceFilenameAndLocationRange(filename, start, lastTokenEndLocation), name,
                         typeReference));
     }
 
@@ -837,8 +852,7 @@ public class FlowsParser {
                         SourceFilenameAndLocationRange locationRange = new SourceFilenameAndLocationRange(filename,
                                 statementStart, lastTokenEndLocation);
                         expectPunctuation(TokenPunctuation.Kind.Semicolon);
-                        statementList.add(new StatementStep(locationRange,
-                                null, idGenerator.generateId()));
+                        statementList.add(new StatementStep(locationRange, null, idGenerator.generateId()));
                         continue;
                     default:
                         throwParseException("Expecting a statement");

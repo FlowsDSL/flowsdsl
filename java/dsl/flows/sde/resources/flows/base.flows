@@ -14,6 +14,7 @@ struct Network32Word {
     ByteCount: Bit[3];
     Last: Bit;
 }
+oneof BlankOrNetwork32Word { Blank, Network32Word }
 
 const ETHERTYPE_IP = 0x800;
 

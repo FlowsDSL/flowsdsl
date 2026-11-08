@@ -197,6 +197,7 @@ public final class ProjectTabComponent extends JPanel implements ActionListener,
                         new Object[]{"Location", "Details"});
             }
             buildButton.setEnabled(compileEnabled);
+            generateSourceButton.setEnabled(compileEnabled);
 
             EditorComponent.Fragment[][] fragments = new EditorComponent.Fragment[sourceText.length][];
             int fragmentLine = 0;
@@ -251,11 +252,12 @@ public final class ProjectTabComponent extends JPanel implements ActionListener,
         SwingUtilities.invokeLater(() -> {
             if (buildResult instanceof BuildFailedTiming cast) {
                 editorComponent.setSourceGraph(cast.failedPath);
-                JOptionPane.showMessageDialog(ProjectTabComponent.this, String.format(
-                        "The highlighted path takes about %d%% longer than one step allows." +
-                                (cast.failedPath.length != 0 ?
-                                        "\nPlease review the highlighted path and split it into multiple steps." : ""),
-                        (int) (cast.slackFraction * 100)), "Build failed", JOptionPane.INFORMATION_MESSAGE);
+                JOptionPane.showMessageDialog(ProjectTabComponent.this, cast.failedPath.length != 0 ? String.format(
+                                "The highlighted path takes about %d%% longer than one step allows.\n" +
+                                        "Please review the highlighted path and split it into multiple steps.",
+                                (int) (cast.slackFraction * 100)) :
+                                "One of the steps contains more calculations than one step allows", "Build failed",
+                        JOptionPane.INFORMATION_MESSAGE);
             } else if (buildResult instanceof BuildSucceeded) {
                 JOptionPane.showMessageDialog(ProjectTabComponent.this,
                         "Build successful in " + (elapsed / 1000) + " seconds", "Build succeeded",

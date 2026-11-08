@@ -16,5 +16,5 @@ transform TimingFailure () {
 }
 
 system {
-  instance Test: TimingFailure;
+  instance Demo: TimingFailure;
 }

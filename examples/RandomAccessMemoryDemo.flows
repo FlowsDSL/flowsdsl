@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Flows author <flows.dsl@proton.me>
+
+struct DemoMemoryAddress { Address: Bit[10]; }
+struct DemoMemoryValue { Value: Bit[32]; }
+struct DemoReadRequest { Address: DemoMemoryAddress; }
+oneof BlankOrDemoReadRequest { Blank, DemoReadRequest }
+struct DemoReadResponse { Value: DemoMemoryValue; }
+oneof BlankOrDemoReadResponse { Blank, DemoReadResponse }
+struct DemoWriteRequest { Address: DemoMemoryAddress; Value: DemoMemoryValue; }
+oneof BlankOrDemoWriteRequest { Blank, DemoWriteRequest }
+struct RangeSumRequest { Start: DemoMemoryAddress; End: DemoMemoryAddress; }
+oneof BlankOrRangeSumRequest { Blank, RangeSumRequest }
+oneof HostRequest { DemoWriteRequest, RangeSumRequest }
+oneof BlankOrHostRequest { Blank, HostRequest }
+struct RangeSumResponse { Sum: DemoMemoryValue; }
+oneof BlankOrRangeSumResponse { Blank, RangeSumResponse }
+
+transform RequestProcessorTransform (HostRequestPort: BlankOrHostRequest, MemoryReadRequestPort: BlankOrDemoReadRequest,
+                                     MemoryWriteRequestPort: BlankOrDemoWriteRequest, RangeSumRequestPort: BlankOrRangeSumRequest) {
+    while (true) {
+        HostRequest Request = DemoWriteRequest{};
+        BlockingPop(where: HostRequestPort, what: Request);
+        if (Request is DemoWriteRequest) {
+            MemoryWriteRequestPort = Request.DemoWriteRequest;
+        } else {
+            BlockingPush(where: RangeSumRequestPort, what: Request.RangeSumRequest);
+            while (Request.RangeSumRequest.Start != Request.RangeSumRequest.End) {
+                MemoryReadRequestPort = DemoReadRequest{Address: Request.RangeSumRequest.Start};
+                Request = RangeSumRequest{Start: DemoMemoryAddress{Address: Request.RangeSumRequest.Start.Address+1}, End: Request.RangeSumRequest.End};
+                step;
+            }
+        }
+    }
+}
+
+transform AccumulatorTransform (RangeSumRequestPort: BlankOrRangeSumRequest, MemoryReadResponse: BlankOrDemoReadResponse, HostResponsePort: BlankOrRangeSumResponse) {
+    while (true) {
+        RangeSumRequest Request = RangeSumRequest{};
+        BlockingPop(where: RangeSumRequestPort, what: Request);
+        RangeSumResponse Accumulated = RangeSumResponse{};
+        while (Request.Start != Request.End) {
+            DemoReadResponse ReadResponse = DemoReadResponse{};
+            BlockingPop(where: MemoryReadResponse, what: ReadResponse);
+            Accumulated = RangeSumResponse{Sum: DemoMemoryValue{Value: Accumulated.Sum.Value + ReadResponse.Value.Value}};
+            Request = RangeSumRequest{Start: DemoMemoryAddress{Address: Request.Start.Address+1}, End: Request.End};
+        }
+        HostResponsePort = Accumulated;
+        step;
+    }
+}
+
+system {
+    instance Memory: RandomAccessMemory;
+    instance RequestProcessor: RequestProcessorTransform;
+    instance Accumulator: AccumulatorTransform;
+    instance RequestProcessorInbox: Queue;
+    wire HostMessageRouter.ToRequestProcessorInbox -> RequestProcessorInbox.Producer;
+    wire with backpressure RequestProcessorInbox.Consumer -> RequestProcessor.HostRequestPort;
+    wire RequestProcessor.MemoryReadRequestPort -> Memory.ReadRequest;
+    wire RequestProcessor.MemoryWriteRequestPort -> Memory.WriteRequest;
+    wire with backpressure RequestProcessor.RangeSumRequestPort -> Accumulator.RangeSumRequestPort;
+    wire Memory.ReadResponse -> Accumulator.MemoryReadResponse;
+    wire Accumulator.HostResponsePort -> HostMessageRouter.FromAccumulator;
+}

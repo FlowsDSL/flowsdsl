@@ -3,15 +3,12 @@
 
 package dsl.flows.sde.compiler;
 
+import dsl.flows.sde.models.types.*;
 import dsl.flows.sde.parser.SourceFilenameAndLocationRange;
 import dsl.flows.sde.models.*;
 import dsl.flows.sde.models.expressions.*;
 import dsl.flows.sde.models.statements.*;
 import dsl.flows.sde.models.terminals.*;
-import dsl.flows.sde.models.types.OneOfType;
-import dsl.flows.sde.models.types.StructType;
-import dsl.flows.sde.models.types.Type;
-import dsl.flows.sde.models.types.TypeReference;
 
 import java.util.*;
 
@@ -41,7 +38,10 @@ public class Compiler {
     }
 
     private void resolveEndpoint(Connection.Endpoint endpoint) {
-        Transform.PortGroup result = endpoint.resolvedInstance.resolvedTransform.findPortGroup(endpoint.portGroupName);
+        if (endpoint.resolvedInstance == compilationElements.systemArchitecture.hostMessageRouter) {
+            return;
+        }
+        PortGroup result = endpoint.resolvedInstance.resolvedTransform.findPortGroup(endpoint.portGroupName);
         if (result == null) {
             compilationErrorList.addError("Port group '" + endpoint.portGroupName + "' doesn't exist",
                     endpoint.locationRange);
@@ -56,16 +56,27 @@ public class Compiler {
             return;
         }
         addImplicitTransforms();
-        resolveInstances();
+        for (Instance instance : compilationElements.systemArchitecture.instances.values()) {
+            resolveTransform(instance);
+        }
         resolveTypeDefinitions();
         for (Transform transform : compilationElements.transforms.values()) {
-            for (Transform.PortGroup entry : transform.portGroups) {
-                resolveTypeReference(compilationElements, compilationErrorList, entry.typeReference);
+            for (PortGroup entry : transform.portGroups) {
+                if (entry.typeReference != null) {
+                    resolveTypeReference(compilationElements, compilationErrorList, entry.typeReference);
+                }
             }
         }
         resolveEndpoints();
         TypeSorterAndSizer typeSorterAndSizer = new TypeSorterAndSizer(compilationErrorList);
         sizeAndSortDeclaredTypes(typeSorterAndSizer);
+        for (Connection connection : compilationElements.systemArchitecture.connections) {
+            if (connection.source.resolvedPortGroup != null &&
+                    connection.source.resolvedPortGroup.nonBlankTypeReference != null) {
+                compilationElements.addOneOfWrapper(connection.source.resolvedPortGroup.portA.typeReference,
+                        connection.source.resolvedPortGroup.nonBlankTypeReference);
+            }
+        }
         for (Map.Entry<String, Transform> transformEntry : compilationElements.transforms.entrySet()) {
             Transform transform = transformEntry.getValue();
             if (transform.body != null) {
@@ -91,12 +102,13 @@ public class Compiler {
                 addType(transform.stateAndInputsTypeReference, transform.locationRange, typeSorterAndSizer);
             }
         }
-        verifyFromCoreMessages();
         buildFromCoreChannelLayout(typeSorterAndSizer);
         for (Connection connection : compilationElements.systemArchitecture.connections) {
             if (connection.source.resolvedPortGroup != null && connection.destination.resolvedPortGroup != null &&
-                    connection.source.resolvedPortGroup.typeReference.resolvedType !=
-                            connection.destination.resolvedPortGroup.typeReference.resolvedType) {
+                    connection.source.resolvedPortGroup.portA != null &&
+                    connection.destination.resolvedPortGroup.portB != null &&
+                    connection.source.resolvedPortGroup.portA.typeReference.resolvedType !=
+                            connection.destination.resolvedPortGroup.portA.typeReference.resolvedType) {
                 compilationErrorList.addError(
                         "Types of connecting port groups '" + connection.source.instanceName + "." +
                                 connection.source.portGroupName + "' and '" + connection.destination.instanceName +
@@ -104,21 +116,6 @@ public class Compiler {
             }
         }
         compilationElements.typeTopologicalOrder = typeSorterAndSizer.result.toArray(new String[0]);
-    }
-
-    private void verifyFromCoreMessages() {
-        for (Connection connection : compilationElements.systemArchitecture.hostMessageRouter.connectionsWithInstanceAsDestination) {
-            if (connection.source.resolvedPortGroup != null &&
-                    connection.source.resolvedPortGroup.typeReference.resolvedType != null) {
-                connection.fromCoreNonBlankType = getNonBlankType(
-                        connection.source.resolvedPortGroup.typeReference.resolvedType, compilationElements.BLANK_TYPE);
-                if (connection.fromCoreNonBlankType == null) {
-                    compilationErrorList.addError(
-                            "Type of connection to HostMessageRouter must be oneof with only two options and 'Blank' as first one",
-                            connection.locationRange);
-                }
-            }
-        }
     }
 
     private void createStateAndInputTypes(Transform transform, String transformName,
@@ -176,16 +173,24 @@ public class Compiler {
                 new StructType(tracingAndFromCoreMessageWordFields.toArray(StructType.Field.EMPTY_ARRAY)), null);
         addType(tracingAndFromCoreMessagesWord, null, typeSorterAndSizer);
         int fromCoreChannelWidth = SystemArchitecture.TO_HOST_MESSAGE_WORD_WIDTH - 1;
+        SystemArchitecture.FromCoreChannelLayout layout;
         while (true) {
-            int fromCoreTotalChannels = tracingTypeReference != null ?
+            int fromCoreTraceChannels = tracingTypeReference != null ?
                     getChannelCount(tracingTypeReference.resolvedType, fromCoreChannelWidth) : 0;
+            int fromCoreTotalChannels = fromCoreTraceChannels;
             for (Connection connection : compilationElements.systemArchitecture.hostMessageRouter.connectionsWithInstanceAsDestination) {
-                if (connection.fromCoreNonBlankType != null && connection.fromCoreNonBlankType.resolvedType != null) {
-                    fromCoreTotalChannels += getChannelCount(connection.fromCoreNonBlankType.resolvedType,
+                int end = fromCoreTotalChannels;
+                if (connection.source.resolvedPortGroup.nonBlankTypeReference != null &&
+                        connection.source.resolvedPortGroup.nonBlankTypeReference.resolvedType != null) {
+                    end += getChannelCount(connection.source.resolvedPortGroup.nonBlankTypeReference.resolvedType,
                             fromCoreChannelWidth);
                 }
+                connection.fromCoreChannelRange = new Connection.ChannelRange(fromCoreTotalChannels, end);
+                fromCoreTotalChannels = end;
             }
-            if (fromCoreTotalChannels + 2 <=
+            layout = new SystemArchitecture.FromCoreChannelLayout(fromCoreChannelWidth, tracingTypeReference,
+                    fromCoreTraceChannels, fromCoreTotalChannels);
+            if (layout.totalChannels() + 2 <=
                     (1 << (SystemArchitecture.TO_HOST_MESSAGE_WORD_WIDTH - fromCoreChannelWidth))) {
                 break;
             }
@@ -194,39 +199,7 @@ public class Compiler {
                 throw new RuntimeException("Internal error, cannot find tracing chunk bits");
             }
         }
-        int fromCoreTraceChannels = tracingTypeReference != null ?
-                getChannelCount(tracingTypeReference.resolvedType, fromCoreChannelWidth) : 0;
-        int fromCoreTotalChannels = fromCoreTraceChannels;
-        for (Connection connection : compilationElements.systemArchitecture.hostMessageRouter.connectionsWithInstanceAsSource) {
-            if (connection.destination.resolvedPortGroup != null) {
-                if (connection.kind == Connection.Kind.Wire) {
-                    TypeReference connectionTypeReference = connection.destination.resolvedPortGroup.typeReference;
-                    if (connectionTypeReference.resolvedType != null) {
-                        connection.toCoreNonBlankType = getNonBlankType(connectionTypeReference.resolvedType,
-                                compilationElements.BLANK_TYPE);
-                        if (connection.toCoreNonBlankType != null) {
-                            compilationElements.addOneOfWrapper(connectionTypeReference, connection.toCoreNonBlankType);
-                        } else {
-                            compilationErrorList.addError(
-                                    "Wire connections from HostMessageRouter must be oneof with only two options and 'Blank' as first one",
-                                    connection.locationRange);
-                        }
-                    }
-                } else if (connection.kind == Connection.Kind.Queue) {
-                    connection.toCoreNonBlankType = connection.destination.resolvedPortGroup.typeReference;
-                }
-            }
-        }
-        for (Connection connection : compilationElements.systemArchitecture.hostMessageRouter.connectionsWithInstanceAsDestination) {
-            int end = fromCoreTotalChannels;
-            if (connection.fromCoreNonBlankType != null && connection.fromCoreNonBlankType.resolvedType != null) {
-                end += getChannelCount(connection.fromCoreNonBlankType.resolvedType, fromCoreChannelWidth);
-            }
-            connection.fromCoreChannelRange = new Connection.ChannelRange(fromCoreTotalChannels, end);
-            fromCoreTotalChannels = end;
-        }
-        compilationElements.systemArchitecture.fromCoreChannelLayout = new SystemArchitecture.FromCoreChannelLayout(
-                fromCoreChannelWidth, tracingTypeReference, fromCoreTraceChannels, fromCoreTotalChannels);
+        compilationElements.systemArchitecture.fromCoreChannelLayout = layout;
     }
 
     private void compileTransformRegion(StatementStep region, Transform transform) {
@@ -331,11 +304,11 @@ public class Compiler {
 
     private static LinkedList<StructType.Field> collectInputFields(Transform transform) {
         LinkedList<StructType.Field> result = new LinkedList<>();
-        for (Transform.PortGroup portGroup : transform.portGroups) {
-            if (portGroup.portA != null && portGroup.portA.direction == Transform.Direction.Input) {
+        for (PortGroup portGroup : transform.portGroups) {
+            if (portGroup.portA != null && portGroup.portA.direction == PortDirection.Input) {
                 result.add(new StructType.Field(portGroup.portA.name, portGroup.portA.typeReference));
             }
-            if (portGroup.portB != null && portGroup.portB.direction == Transform.Direction.Input) {
+            if (portGroup.portB != null && portGroup.portB.direction == PortDirection.Input) {
                 result.add(new StructType.Field(portGroup.portB.name, portGroup.portB.typeReference));
             }
         }
@@ -343,7 +316,7 @@ public class Compiler {
     }
 
     private void addImplicitVariablesForMacros(Transform transform) {
-        for (Transform.PortGroup entry : transform.portGroups) {
+        for (PortGroup entry : transform.portGroups) {
             if (entry.largestWriteWhatByteCount != 0) {
                 entry.writeAccumulatorValueVariable = new StatementVariableDeclaration(entry.locationRange,
                         transform.locationRange,
@@ -394,8 +367,8 @@ public class Compiler {
         }
     }
 
-    private void resolveInstances() {
-        for (Instance instance : compilationElements.systemArchitecture.instances.values()) {
+    private void resolveTransform(Instance instance) {
+        if (!isInferredTransform(instance)) {
             instance.resolvedTransform = compilationElements.transforms.get(instance.transformName);
             if (instance.resolvedTransform == null) {
                 compilationErrorList.addError("Transform '" + instance.transformName + "' doesn't exist",
@@ -407,17 +380,177 @@ public class Compiler {
         }
     }
 
+    private static boolean isInferredTransform(Instance instance) {
+        return instance != null &&
+                (instance.transformName.equals(Transform.QUEUE) || instance.transformName.equals(Transform.RAM));
+    }
+
+    private void setInferredParameters(Connection.Endpoint endpoint, Connection.Endpoint oppositeEndpoint) {
+        if (endpoint.resolvedInstance == null || oppositeEndpoint.resolvedInstance == null ||
+                oppositeEndpoint.resolvedInstance.resolvedTransform == null) {
+            return;
+        }
+        PortGroup portGroup = oppositeEndpoint.resolvedInstance.resolvedTransform.findPortGroup(
+                oppositeEndpoint.portGroupName);
+        if (portGroup == null || portGroup.typeReference == null) {
+            return;
+        }
+        if (endpoint.resolvedInstance.transformName.equals(Transform.QUEUE)) {
+            TypeReference nonBlankType = getNonBlankType(portGroup.typeReference.resolvedType,
+                    compilationElements.BLANK_TYPE);
+            if (nonBlankType == null) {
+                compilationErrorList.addError(
+                        "Queue port group type must be oneof type with two options: Blank and element type",
+                        endpoint.locationRange);
+                return;
+            }
+            if (endpoint.resolvedInstance.inferredQueuePortGroupType == null) {
+                endpoint.resolvedInstance.inferredQueuePortGroupType = portGroup.typeReference;
+            } else if (endpoint.resolvedInstance.inferredQueuePortGroupType.resolvedType !=
+                    portGroup.typeReference.resolvedType) {
+                compilationErrorList.addError("Inferred element type of Queue transform is inconsistent",
+                        endpoint.locationRange);
+            }
+        } else if (endpoint.resolvedInstance.transformName.equals(Transform.RAM)) {
+            if (endpoint.portGroupName.equals(PortGroup.RAM_READ_REQUEST)) {
+                endpoint.resolvedInstance.inferredReadRequestType = portGroup.typeReference;
+                StructType.Field onlyField = getOnlyStructField(portGroup.typeReference);
+                if (onlyField == null) {
+                    compilationErrorList.addError(
+                            "RAM read request type must be a struct with just one field called Address",
+                            endpoint.locationRange);
+                    return;
+                }
+                inferAddressWidth(endpoint, onlyField);
+            }
+            if (endpoint.portGroupName.equals(PortGroup.RAM_READ_RESPONSE)) {
+                endpoint.resolvedInstance.inferredReadResponseType = portGroup.typeReference;
+                StructType.Field onlyField = getOnlyStructField(portGroup.typeReference);
+                if (onlyField == null) {
+                    compilationErrorList.addError(
+                            "RAM read response type must be a struct with just one field called Value",
+                            endpoint.locationRange);
+                    return;
+                }
+                inferRAMElementType(endpoint, onlyField);
+            }
+            if (endpoint.portGroupName.equals(PortGroup.RAM_WRITE_REQUEST)) {
+                endpoint.resolvedInstance.inferredWriteRequestType = portGroup.typeReference;
+                TypeReference nonBlankType = getNonBlankType(portGroup.typeReference.resolvedType,
+                        compilationElements.BLANK_TYPE);
+                if (nonBlankType != null && nonBlankType.resolvedType instanceof StructType castOuter &&
+                        castOuter.fields.length == 2) {
+                    inferAddressWidth(endpoint, castOuter.fields[0]);
+                    inferRAMElementType(endpoint, castOuter.fields[1]);
+                } else {
+                    compilationErrorList.addError(
+                            "RAM write request type must be a struct with two fields: Address and Value",
+                            endpoint.locationRange);
+                }
+            }
+        } else {
+            throw new RuntimeException("Unsupported case");
+        }
+    }
+
+    private StructType.Field getOnlyStructField(TypeReference typeReference) {
+        TypeReference nonBlankType = getNonBlankType(typeReference.resolvedType, compilationElements.BLANK_TYPE);
+        if (nonBlankType != null && nonBlankType.resolvedType instanceof StructType castOuter &&
+                castOuter.fields.length == 1) {
+            return castOuter.fields[0];
+        }
+        return null;
+    }
+
+    private void inferAddressWidth(Connection.Endpoint endpoint, StructType.Field addressField) {
+        if (addressField.name().equals("Address") && addressField.type().resolvedType instanceof StructType castInner &&
+                castInner.fields.length == 1) {
+            StructType.Field innerField = castInner.fields[0];
+            if (!(innerField.name().equals("Address") && innerField.type().resolvedType instanceof BitType &&
+                    innerField.type().arraySize != null)) {
+                compilationErrorList.addError("Address field must be of type Bit[N]", endpoint.locationRange);
+                return;
+            }
+            if (endpoint.resolvedInstance.inferredAddressWidth == null ||
+                    endpoint.resolvedInstance.inferredAddressWidth.intValue() ==
+                            innerField.type().arraySize.intValue()) {
+                endpoint.resolvedInstance.inferredAddressWidth = innerField.type().arraySize;
+            } else {
+                compilationErrorList.addError("Address width is inconsistent", endpoint.resolvedInstance.locationRange);
+            }
+        } else {
+            compilationErrorList.addError("Address type must be a struct with just one field called Address",
+                    endpoint.resolvedInstance.locationRange);
+        }
+    }
+
+    private void inferRAMElementType(Connection.Endpoint endpoint, StructType.Field field) {
+        if (!field.name().equals("Value")) {
+            compilationErrorList.addError(
+                    "Read response or write request type must be struct with a field called Value",
+                    endpoint.locationRange);
+            return;
+        }
+        if (endpoint.resolvedInstance.inferredRAMValueType == null) {
+            endpoint.resolvedInstance.inferredRAMValueType = field.type();
+        } else if (endpoint.resolvedInstance.inferredRAMValueType.resolvedType != field.type().resolvedType) {
+            compilationErrorList.addError("Inferred element type of RandomAccessMemory transform is inconsistent",
+                    endpoint.locationRange);
+        }
+    }
+
     private void resolveEndpoints() {
         int toCoreDestinationCounter = 1;
         for (Connection connection : compilationElements.systemArchitecture.connections) {
             resolveInstance(connection.source);
             resolveInstance(connection.destination);
+            boolean sourceIsInferred = isInferredTransform(connection.source.resolvedInstance);
+            boolean destinationIsInferred = isInferredTransform(connection.destination.resolvedInstance);
+            if (sourceIsInferred && destinationIsInferred) {
+                compilationErrorList.addError("At least one side of connection must be user transform",
+                        connection.locationRange);
+            }
+            if (sourceIsInferred) {
+                setInferredParameters(connection.source, connection.destination);
+            }
+            if (destinationIsInferred) {
+                setInferredParameters(connection.destination, connection.source);
+            }
+        }
+        for (Instance instance : compilationElements.systemArchitecture.instances.values()) {
+            if (instance.transformName.equals(Transform.QUEUE)) {
+                if (instance.inferredQueuePortGroupType != null) {
+                    LinkedList<PortGroup> portGroups = new LinkedList<>();
+                    portGroups.add(new PortGroup(null, "Producer", instance.inferredQueuePortGroupType));
+                    portGroups.add(new PortGroup(null, "Consumer", instance.inferredQueuePortGroupType));
+                    instance.resolvedTransform = new Transform(null, portGroups, null, compilationElements.BIT_TYPE,
+                            new IdGenerator());
+                    instance.resolvedTransform.stateAndInputsTypeReference = new TypeReference(null, "Blank",
+                            compilationElements.BLANK_TYPE, null);
+                } else {
+                    compilationErrorList.addError("Cannot resolve Queue element type", instance.locationRange);
+                }
+            } else if (instance.transformName.equals(Transform.RAM)) {
+                if (instance.inferredRAMValueType != null && instance.inferredAddressWidth != null) {
+                    LinkedList<PortGroup> portGroups = new LinkedList<>();
+                    portGroups.add(new PortGroup(null, "ReadRequest", instance.inferredReadRequestType));
+                    portGroups.add(new PortGroup(null, "ReadResponse", instance.inferredReadResponseType));
+                    portGroups.add(new PortGroup(null, "WriteRequest", instance.inferredWriteRequestType));
+                    instance.resolvedTransform = new Transform(null, portGroups, null, null, new IdGenerator());
+                    instance.resolvedTransform.stateAndInputsTypeReference = new TypeReference(null, "Blank",
+                            compilationElements.BLANK_TYPE, null);
+                } else {
+                    compilationErrorList.addError("Cannot resolve RandomAccessMemory element and address width type",
+                            instance.locationRange);
+                }
+            }
+        }
+        for (Connection connection : compilationElements.systemArchitecture.connections) {
             if (connection.source.resolvedInstance != null &&
-                    !connection.source.resolvedInstance.outputEndpoints.add(connection.source.portGroupName)) {
+                    !connection.source.resolvedInstance.outputEndpoints.add(connection.source.portGroupName) &&
+                    connection.kind == Connection.Kind.WireWithBackpressure) {
                 compilationErrorList.addError("Port group '" + connection.source.portGroupName +
-                                "' is connected to more than one destination" +
-                                (connection.kind == Connection.Kind.Wire ? ", fan-out is not supported yet" : ""),
-                        connection.source.locationRange);
+                        "' is connected to more than one destination", connection.source.locationRange);
             }
             if (connection.destination.resolvedInstance != null &&
                     !connection.destination.resolvedInstance.inputEndpoints.add(connection.destination.portGroupName)) {
@@ -431,23 +564,20 @@ public class Compiler {
             }
             connection.source.resolvedInstance.connectionsWithInstanceAsSource.add(connection);
             connection.destination.resolvedInstance.connectionsWithInstanceAsDestination.add(connection);
-            if (connection.source.resolvedInstance != compilationElements.systemArchitecture.hostMessageRouter) {
-                resolveEndpoint(connection.source);
-            }
-            if (connection.destination.resolvedInstance != compilationElements.systemArchitecture.hostMessageRouter) {
-                resolveEndpoint(connection.destination);
-            }
+            resolveEndpoint(connection.source);
+            resolveEndpoint(connection.destination);
             if (connection.source.resolvedInstance == compilationElements.systemArchitecture.hostMessageRouter) {
-                if (!connection.source.portGroupName.equals("To" + connection.destination.instanceName)) {
+                if (connection.kind != Connection.Kind.Wire ||
+                        !connection.source.portGroupName.equals("To" + connection.destination.instanceName)) {
                     compilationErrorList.addError(
-                            "HostMessageRouter source port group name should be 'To' + destination instance name",
+                            "HostMessageRouter source port group name should be 'To' + destination instance name connected through plain wire (without backpressure)",
                             connection.source.locationRange);
                     continue;
                 }
                 if (connection.destination.resolvedPortGroup == null) {
                     continue;
                 }
-                connection.source.resolvedPortGroup = new Transform.PortGroup(null, connection.source.portGroupName,
+                connection.source.resolvedPortGroup = new PortGroup(null, connection.source.portGroupName,
                         connection.destination.resolvedPortGroup.typeReference);
                 compilationElements.systemArchitecture.hostMessageRouter.resolvedTransform.portGroups.add(
                         connection.source.resolvedPortGroup);
@@ -460,25 +590,39 @@ public class Compiler {
                             connection.destination.locationRange);
                     continue;
                 }
+                if (connection.kind == Connection.Kind.WireWithBackpressure) {
+                    compilationErrorList.addError("Connections to HostMessageRouter must be of kind wire",
+                            connection.destination.locationRange);
+                    continue;
+                }
                 if (connection.source.resolvedPortGroup == null) {
                     continue;
                 }
-                connection.destination.resolvedPortGroup = new Transform.PortGroup(null,
-                        connection.destination.portGroupName, connection.source.resolvedPortGroup.typeReference);
+                connection.destination.resolvedPortGroup = new PortGroup(null, connection.destination.portGroupName,
+                        connection.source.resolvedPortGroup.typeReference);
                 compilationElements.systemArchitecture.hostMessageRouter.resolvedTransform.portGroups.add(
                         connection.destination.resolvedPortGroup);
             }
-            createPorts(connection.source, connection.kind, Transform.Direction.Output);
-            createPorts(connection.destination, connection.kind, Transform.Direction.Input);
+            if (connection.source.resolvedPortGroup != null && connection.destination.resolvedPortGroup != null) {
+                createPorts(connection.source, connection.kind, PortDirection.Output);
+                createPorts(connection.destination, connection.kind, PortDirection.Input);
+                if (connection.destination.resolvedInstance ==
+                        compilationElements.systemArchitecture.hostMessageRouter &&
+                        connection.source.resolvedPortGroup.nonBlankTypeReference == null) {
+                    compilationErrorList.addError(
+                            "Connection type to HostMessageRouter must be of oneof with two values: Blank and message type",
+                            connection.destination.locationRange);
+                }
+            }
         }
         compilationElements.systemArchitecture.toCoreDestinationBits =
                 toCoreDestinationCounter != 0 ? 32 - Integer.numberOfLeadingZeros(toCoreDestinationCounter - 1) : 0;
         for (Map.Entry<String, Instance> instanceEntry : compilationElements.systemArchitecture.instances.entrySet()) {
             Instance instance = instanceEntry.getValue();
             if (instance.resolvedTransform != null && instance.resolvedTransform.body != null) {
-                for (Transform.PortGroup portGroup : instance.resolvedTransform.portGroups) {
+                for (PortGroup portGroup : instance.resolvedTransform.portGroups) {
                     if (portGroup.connectionKind == null ||
-                            !(portGroup.portA.direction == Transform.Direction.Input ? instance.inputEndpoints :
+                            !(portGroup.portA.direction == PortDirection.Input ? instance.inputEndpoints :
                                     instance.outputEndpoints).contains(portGroup.name)) {
                         compilationErrorList.addError(
                                 "Port group '" + portGroup.name + "' of instance '" + instanceEntry.getKey() +
@@ -490,29 +634,32 @@ public class Compiler {
     }
 
     private void addImplicitTransforms() {
-        compilationElements.systemArchitecture.hostMessageRouter = new Instance(null, "HostMessageRouterTransform");
+        compilationElements.systemArchitecture.hostMessageRouter = new Instance(null, "HostMessageRouterTransform",
+                Map.of());
         compilationElements.systemArchitecture.instances.put("HostMessageRouter",
                 compilationElements.systemArchitecture.hostMessageRouter);
         compilationElements.transforms.put("HostMessageRouterTransform",
                 new Transform(null, new LinkedList<>(), null, compilationElements.BIT_TYPE, new IdGenerator()));
-        compilationElements.systemArchitecture.instances.put("Ethernet", new Instance(null, "EthernetTransform"));
-        LinkedList<Transform.PortGroup> ethernetPorts = new LinkedList<>();
+        compilationElements.systemArchitecture.instances.put("Ethernet",
+                new Instance(null, "EthernetTransform", Map.of()));
+        LinkedList<PortGroup> ethernetPortGroups = new LinkedList<>();
         TypeReference network32WordTypeReference = new TypeReference(null, "Network32Word",
                 compilationElements.types.get("Network32Word"), null);
-        ethernetPorts.add(new Transform.PortGroup(null, "Send", network32WordTypeReference));
-        ethernetPorts.add(new Transform.PortGroup(null, "Receive", network32WordTypeReference));
-        Transform ethernetTransform = new Transform(null, ethernetPorts, null, compilationElements.BIT_TYPE,
+        ethernetPortGroups.add(new PortGroup(null, "Send", network32WordTypeReference));
+        ethernetPortGroups.add(new PortGroup(null, "Receive", network32WordTypeReference));
+        Transform ethernetTransform = new Transform(null, ethernetPortGroups, null, compilationElements.BIT_TYPE,
                 new IdGenerator());
         ethernetTransform.stateAndInputsTypeReference = new TypeReference(null, "EthernetStateAndInputs",
                 new StructType(new StructType.Field[]{new StructType.Field("Send", network32WordTypeReference),}),
                 null);
         compilationElements.transforms.put("EthernetTransform", ethernetTransform);
-        compilationElements.systemArchitecture.instances.put("CMSBridge", new Instance(null, "CMSBridgeTransform"));
-        LinkedList<Transform.PortGroup> cmsBridgePorts = new LinkedList<>();
+        compilationElements.systemArchitecture.instances.put("CMSBridge",
+                new Instance(null, "CMSBridgeTransform", Map.of()));
+        LinkedList<PortGroup> cmsBridgePorts = new LinkedList<>();
         TypeReference cmsReadRequestTypeReference = new TypeReference(null, "BlankOrCMSReadRequest",
                 compilationElements.types.get("BlankOrCMSReadRequest"), null);
-        cmsBridgePorts.add(new Transform.PortGroup(null, "Request", cmsReadRequestTypeReference));
-        cmsBridgePorts.add(new Transform.PortGroup(null, "Response", new TypeReference(null, "BlankOrCMSReadResponse",
+        cmsBridgePorts.add(new PortGroup(null, "Request", cmsReadRequestTypeReference));
+        cmsBridgePorts.add(new PortGroup(null, "Response", new TypeReference(null, "BlankOrCMSReadResponse",
                 compilationElements.types.get("BlankOrCMSReadResponse"), null)));
         Transform cmsTransform = new Transform(null, cmsBridgePorts, null, compilationElements.BIT_TYPE,
                 new IdGenerator());
@@ -588,12 +735,17 @@ public class Compiler {
         sorter.add(typeReference.locationRange, typeReference.name, typeReference.resolvedType);
     }
 
-    private void createPorts(Connection.Endpoint endpoint, Connection.Kind connectionKind,
-                             Transform.Direction direction) {
-        Transform.PortGroup resolvedPortGroup = endpoint.resolvedPortGroup;
+    private void createPorts(Connection.Endpoint endpoint, Connection.Kind connectionKind, PortDirection direction) {
+        PortGroup resolvedPortGroup = endpoint.resolvedPortGroup;
         if (resolvedPortGroup == null) {
             return;
         }
+        TypeReference typeReference = resolvedPortGroup.typeReference;
+        if (typeReference == null) {
+            return;
+        }
+        resolvedPortGroup.nonBlankTypeReference = getNonBlankType(typeReference.resolvedType,
+                compilationElements.BLANK_TYPE);
         if (resolvedPortGroup.connectionKind != null) {
             if (resolvedPortGroup.connectionKind != connectionKind || resolvedPortGroup.portA.direction != direction) {
                 compilationErrorList.addError(
@@ -606,45 +758,15 @@ public class Compiler {
         resolvedPortGroup.connectionKind = connectionKind;
         Transform resolvedTransform = endpoint.resolvedInstance.resolvedTransform;
         switch (connectionKind) {
-            case Wire -> resolvedPortGroup.portA = new Transform.Port(resolvedPortGroup.locationRange,
-                    resolvedPortGroup.name, resolvedPortGroup.typeReference, direction,
-                    resolvedTransform.idGenerator.generateId());
+            case Wire -> resolvedPortGroup.portA = new Port(resolvedPortGroup.locationRange, resolvedPortGroup.name,
+                    typeReference, direction, resolvedTransform.idGenerator.generateId());
             case WireWithBackpressure -> {
-                resolvedPortGroup.portA = new Transform.Port(resolvedPortGroup.locationRange,
-                        resolvedPortGroup.name + "Word", resolvedPortGroup.typeReference, direction,
-                        resolvedTransform.idGenerator.generateId());
-                resolvedPortGroup.portB = new Transform.Port(resolvedPortGroup.locationRange,
-                        resolvedPortGroup.name + "Ready",
+                resolvedPortGroup.portA = new Port(resolvedPortGroup.locationRange, resolvedPortGroup.name + "Word",
+                        typeReference, direction, resolvedTransform.idGenerator.generateId());
+                resolvedPortGroup.portB = new Port(resolvedPortGroup.locationRange, resolvedPortGroup.name + "Ready",
                         new TypeReference(null, "Bit", compilationElements.BIT_TYPE, null),
-                        direction == Transform.Direction.Output ? Transform.Direction.Input :
-                                Transform.Direction.Output, resolvedTransform.idGenerator.generateId());
-            }
-            case Queue -> {
-                TypeReference queueNonBlankTypeReference = getNonBlankType(resolvedPortGroup.typeReference.resolvedType,
-                        compilationElements.BLANK_TYPE);
-                if (queueNonBlankTypeReference == null) {
-                    compilationErrorList.addError("Queue type must be oneof with two options: Blank and element type",
-                            endpoint.locationRange);
-                } else if (queueNonBlankTypeReference.resolvedType != null) {
-                    resolvedPortGroup.queueNonBlankTypeReference = queueNonBlankTypeReference;
-                }
-                if (direction == Transform.Direction.Output) {
-                    resolvedPortGroup.portA = new Transform.Port(resolvedPortGroup.locationRange,
-                            resolvedPortGroup.name + "Writer", resolvedPortGroup.typeReference, direction,
-                            resolvedTransform.idGenerator.generateId());
-                    resolvedPortGroup.portB = new Transform.Port(resolvedPortGroup.locationRange,
-                            resolvedPortGroup.name + "Ready",
-                            new TypeReference(null, "Bit", compilationElements.BIT_TYPE, null),
-                            Transform.Direction.Input, resolvedTransform.idGenerator.generateId());
-                } else {
-                    resolvedPortGroup.portA = new Transform.Port(resolvedPortGroup.locationRange,
-                            resolvedPortGroup.name + "Reader", resolvedPortGroup.typeReference, direction,
-                            resolvedTransform.idGenerator.generateId());
-                    resolvedPortGroup.portB = new Transform.Port(resolvedPortGroup.locationRange,
-                            resolvedPortGroup.name + "Pop",
-                            new TypeReference(null, "Bit", compilationElements.BIT_TYPE, null),
-                            Transform.Direction.Output, resolvedTransform.idGenerator.generateId());
-                }
+                        direction == PortDirection.Output ? PortDirection.Input : PortDirection.Output,
+                        resolvedTransform.idGenerator.generateId());
             }
             default -> throw new RuntimeException("Unhandled case");
         }
@@ -652,7 +774,7 @@ public class Compiler {
 
     static VersionTerminal getVersionAtStatementEntry(Statement location, StatementStep region,
                                                       VariableOrPort variableOrPort) {
-        if (variableOrPort instanceof Transform.Port castPort && castPort.direction == Transform.Direction.Input) {
+        if (variableOrPort instanceof Port castPort && castPort.direction == PortDirection.Input) {
             return VersionTerminalInputPort.INSTANCE;
         }
         return location.regionAttributes.get(region).mergedValueByVariableOrPort != null ?

@@ -3,7 +3,6 @@
 
 package dsl.flows.sde.compiler;
 
-import dsl.flows.sde.models.Connection;
 import dsl.flows.sde.models.Transform;
 import dsl.flows.sde.models.expressions.*;
 import dsl.flows.sde.models.statements.*;
@@ -11,6 +10,7 @@ import dsl.flows.sde.models.types.BitType;
 import dsl.flows.sde.models.types.StructType;
 import dsl.flows.sde.models.types.TypeReference;
 
+import java.util.Collections;
 import java.util.LinkedList;
 import java.util.TreeMap;
 
@@ -24,54 +24,38 @@ public class MacroReplacer {
                         break;
                     }
                     StatementExpression assign = new StatementExpression(statement.locationRange,
-                            cast.portGroupResolved.portA, cast.what, "assign", transform.idGenerator.generateId());
-                    assign.oneOfTypeWrapper = cast.portGroupResolved.connectionKind == Connection.Kind.Queue;
+                            cast.portGroupResolved.portA, cast.what, "assignWhat", transform.idGenerator.generateId());
+                    assign.oneOfTypeWrapper = cast.portGroupResolved.nonBlankTypeReference != null;
                     if (cast.kind == StatementMacroPush.Kind.Asserting) {
                         newStatements.add(assign);
-                    } else if (cast.portGroupResolved.connectionKind == Connection.Kind.WireWithBackpressure) {
+                        newStatements.add(new StatementExpression(statement.locationRange, transform.errorPort,
+                                new ExpressionBinaryOperator(cast.locationRange,
+                                        ExpressionBinaryOperator.Kind.BooleanOr,
+                                        new ExpressionName(statement.locationRange, transform.errorPort, bitType,
+                                                transform.idGenerator.generateId()),
+                                        new ExpressionUnaryOperator(cast.locationRange,
+                                                ExpressionUnaryOperator.Kind.BooleanNot,
+                                                new ExpressionName(cast.locationRange, cast.portGroupResolved.portB,
+                                                        bitType, transform.idGenerator.generateId()),
+                                                transform.idGenerator.generateId()),
+                                        transform.idGenerator.generateId()), "assignErrorPort",
+                                transform.idGenerator.generateId()));
+                    } else {
                         LinkedList<Statement> whileThenBranch = new LinkedList<>();
                         whileThenBranch.add(
                                 new StatementStep(statement.locationRange, "step", transform.idGenerator.generateId()));
                         whileThenBranch.add(assign);
-                        LinkedList<Statement> ifThenBranch = new LinkedList<>();
-                        ifThenBranch.add(
-                                new StatementLoopControl(statement.locationRange, StatementLoopControl.Kind.Break,
-                                        "break", transform.idGenerator.generateId()));
                         whileThenBranch.add(new StatementIfWhile(statement.locationRange, StatementIfWhile.Kind.If,
                                 new ExpressionName(statement.locationRange, cast.portGroupResolved.portB, bitType,
-                                        transform.idGenerator.generateId()),
-                                new StatementBlock(statement.locationRange, ifThenBranch), null, "if",
-                                transform.idGenerator.generateId()));
+                                        transform.idGenerator.generateId()), new StatementBlock(statement.locationRange,
+                                Collections.singletonList(new StatementLoopControl(statement.locationRange,
+                                        StatementLoopControl.Kind.Break, "break", transform.idGenerator.generateId()))),
+                                null, "if", transform.idGenerator.generateId()));
                         newStatements.add(new StatementIfWhile(statement.locationRange, StatementIfWhile.Kind.While,
                                 new ExpressionConstant(statement.locationRange, 1, 1,
                                         transform.idGenerator.generateId()),
                                 new StatementBlock(statement.locationRange, whileThenBranch), null, "while",
                                 transform.idGenerator.generateId()));
-                    } else if (cast.portGroupResolved.connectionKind == Connection.Kind.Queue) {
-                        LinkedList<Statement> whileThenBranch = new LinkedList<>();
-                        LinkedList<Statement> readyBranch = new LinkedList<>();
-                        readyBranch.add(assign);
-                        readyBranch.add(new StatementStep(statement.locationRange, "stepReady",
-                                transform.idGenerator.generateId()));
-                        readyBranch.add(
-                                new StatementLoopControl(statement.locationRange, StatementLoopControl.Kind.Break,
-                                        "break", transform.idGenerator.generateId()));
-                        LinkedList<Statement> notReadyBranch = new LinkedList<>();
-                        notReadyBranch.add(new StatementStep(statement.locationRange, "stepNotReady",
-                                transform.idGenerator.generateId()));
-                        whileThenBranch.add(new StatementIfWhile(statement.locationRange, StatementIfWhile.Kind.If,
-                                new ExpressionName(statement.locationRange, cast.portGroupResolved.portB, bitType,
-                                        transform.idGenerator.generateId()),
-                                new StatementBlock(statement.locationRange, readyBranch),
-                                new StatementBlock(statement.locationRange, notReadyBranch), "if",
-                                transform.idGenerator.generateId()));
-                        newStatements.add(new StatementIfWhile(statement.locationRange, StatementIfWhile.Kind.While,
-                                new ExpressionConstant(statement.locationRange, 1, 1,
-                                        transform.idGenerator.generateId()),
-                                new StatementBlock(statement.locationRange, whileThenBranch), null, "while",
-                                transform.idGenerator.generateId()));
-                    } else {
-                        throw new RuntimeException("Unknown connection kind: " + cast.portGroupResolved.connectionKind);
                     }
                 }
                 case StatementMacroPop cast -> {
@@ -80,50 +64,58 @@ public class MacroReplacer {
                             cast.what.resolvedEntity == null) {
                         break;
                     }
-                    StatementExpression assign1 = new StatementExpression(statement.locationRange,
-                            cast.portGroupResolved.portB,
-                            new ExpressionConstant(statement.locationRange, 1, 1, transform.idGenerator.generateId()),
-                            "assignPop", transform.idGenerator.generateId());
+                    StatementExpression assign1 = cast.portGroupResolved.portB != null ?
+                            new StatementExpression(statement.locationRange, cast.portGroupResolved.portB,
+                                    new ExpressionConstant(statement.locationRange, 1, 1,
+                                            transform.idGenerator.generateId()), "assignReady",
+                                    transform.idGenerator.generateId()) : null;
                     StatementExpression assign2 = new StatementExpression(statement.locationRange,
                             (StatementVariableDeclaration) cast.what.resolvedEntity,
                             new ExpressionPart(statement.locationRange,
                                     new ExpressionName(statement.locationRange, cast.portGroupResolved.portA, bitType,
                                             transform.idGenerator.generateId()),
-                                    Compiler.getNonBlankType(cast.portGroupResolved.portA.typeReference.resolvedType,
-                                            blankType).name, transform.idGenerator.generateId()), "assignWhat",
+                                    cast.portGroupResolved.nonBlankTypeReference.name,
+                                    transform.idGenerator.generateId()), "assignWhat",
                             transform.idGenerator.generateId());
                     if (cast.kind == StatementMacroPop.Kind.Asserting) {
-                        newStatements.add(assign1);
+                        if (assign1 != null) {
+                            newStatements.add(assign1);
+                        }
                         newStatements.add(assign2);
-                    } else if (cast.portGroupResolved.connectionKind == Connection.Kind.Queue) {
+                        newStatements.add(new StatementExpression(statement.locationRange, transform.errorPort,
+                                new ExpressionBinaryOperator(cast.locationRange,
+                                        ExpressionBinaryOperator.Kind.BooleanOr,
+                                        new ExpressionName(statement.locationRange, transform.errorPort, bitType,
+                                                transform.idGenerator.generateId()),
+                                        new ExpressionIs(cast.locationRange,
+                                                new ExpressionName(cast.locationRange, cast.portGroupResolved.portA,
+                                                        bitType, transform.idGenerator.generateId()),
+                                                new TypeReference(statement.locationRange, "Blank", blankType, null),
+                                                transform.idGenerator.generateId()),
+                                        transform.idGenerator.generateId()), "assignErrorPort",
+                                transform.idGenerator.generateId()));
+                    } else {
                         LinkedList<Statement> whileThenBranch = new LinkedList<>();
-                        LinkedList<Statement> ifNotBlankBranch = new LinkedList<>();
-                        ifNotBlankBranch.add(assign1);
-                        ifNotBlankBranch.add(assign2);
-                        ifNotBlankBranch.add(new StatementStep(statement.locationRange, "stepNotBlank",
-                                transform.idGenerator.generateId()));
-                        ifNotBlankBranch.add(
-                                new StatementLoopControl(statement.locationRange, StatementLoopControl.Kind.Break,
-                                        "break", transform.idGenerator.generateId()));
-                        LinkedList<Statement> ifBlankBranch = new LinkedList<>();
-                        ifBlankBranch.add(new StatementStep(statement.locationRange, "stepBlank",
-                                transform.idGenerator.generateId()));
+                        whileThenBranch.add(
+                                new StatementStep(statement.locationRange, "step", transform.idGenerator.generateId()));
+                        if (assign1 != null) {
+                            whileThenBranch.add(assign1);
+                        }
+                        whileThenBranch.add(assign2);
                         whileThenBranch.add(new StatementIfWhile(statement.locationRange, StatementIfWhile.Kind.If,
                                 new ExpressionIs(statement.locationRange,
                                         new ExpressionName(statement.locationRange, cast.portGroupResolved.portA,
                                                 bitType, transform.idGenerator.generateId()),
-                                        new TypeReference(cast.locationRange, "Blank", blankType, null),
-                                        transform.idGenerator.generateId()),
-                                new StatementBlock(statement.locationRange, ifBlankBranch),
-                                new StatementBlock(statement.locationRange, ifNotBlankBranch), "if",
-                                transform.idGenerator.generateId()));
+                                        cast.portGroupResolved.nonBlankTypeReference,
+                                        transform.idGenerator.generateId()), new StatementBlock(statement.locationRange,
+                                Collections.singletonList(new StatementLoopControl(statement.locationRange,
+                                        StatementLoopControl.Kind.Break, "break", transform.idGenerator.generateId()))),
+                                null, "if", transform.idGenerator.generateId()));
                         newStatements.add(new StatementIfWhile(statement.locationRange, StatementIfWhile.Kind.While,
                                 new ExpressionConstant(statement.locationRange, 1, 1,
                                         transform.idGenerator.generateId()),
                                 new StatementBlock(statement.locationRange, whileThenBranch), null, "while",
                                 transform.idGenerator.generateId()));
-                    } else {
-                        throw new RuntimeException("Unknown connection kind: " + cast.portGroupResolved.connectionKind);
                     }
                 }
                 case StatementMacroWrite cast -> {

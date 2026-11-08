@@ -6,13 +6,13 @@ package dsl.flows.sde.build;
 import dsl.flows.sde.ui.SourceGraphEdge;
 
 public final class BuildFailedTiming extends BuildResult {
-    public static final BuildFailedTiming BUILD_FAILED_TIMING_NO_DETAILS = new BuildFailedTiming(0,
+    public static final BuildFailedTiming BUILD_FAILED_TIMING_NO_DETAILS = new BuildFailedTiming(null,
             SourceGraphEdge.EMPTY_ARRAY);
 
-    public final double slackFraction;
+    public final Double slackFraction;
     public final SourceGraphEdge[] failedPath;
 
-    BuildFailedTiming(double slackFraction, SourceGraphEdge[] failedPath) {
+    BuildFailedTiming(Double slackFraction, SourceGraphEdge[] failedPath) {
         this.slackFraction = slackFraction;
         this.failedPath = failedPath;
     }

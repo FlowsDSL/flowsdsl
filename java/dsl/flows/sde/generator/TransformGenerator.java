@@ -34,18 +34,15 @@ public class TransformGenerator {
                 if (compilationElements.includeTracing) {
                     module.print(", input TraceWord Trace");
                 }
-                for (String instanceName : compilationElements.systemArchitecture.instances.keySet()) {
-                    module.print(",\n  input bit " + instanceName + "Error");
-                }
-                for (Connection connection : compilationElements.systemArchitecture.connections) {
-                    if (connection.kind == Connection.Kind.Queue) {
-                        module.print(",\n  input bit " + connection.getFullName() + "Error");
+                for (Map.Entry<String, Instance> entry : compilationElements.systemArchitecture.instances.entrySet()) {
+                    if (entry.getValue().resolvedTransform.errorPort != null) {
+                        module.print(",\n  input bit " + entry.getKey() + "Error");
                     }
                 }
             } else if (compilationElements.includeTracing) {
                 module.print(",\n  output " + transform.stateAndInputsTypeReference + " Trace");
             }
-            for (Transform.PortGroup portGroup : transform.portGroups) {
+            for (PortGroup portGroup : transform.portGroups) {
                 module.print(",\n  " + portGroup.portA.direction.name().toLowerCase() + " " +
                         portGroup.portA.typeReference.toSVString() + " " + portGroup.portA.name);
                 if (portGroup.portB != null) {
@@ -60,7 +57,7 @@ public class TransformGenerator {
                 int fromHostMessageMaxWidth = 0;
                 for (Connection connection : compilationElements.systemArchitecture.hostMessageRouter.connectionsWithInstanceAsSource) {
                     fromHostMessageMaxWidth = Math.max(fromHostMessageMaxWidth,
-                            connection.destination.resolvedPortGroup.typeReference.resolvedType.totalBits);
+                            connection.destination.resolvedPortGroup.nonBlankTypeReference.resolvedType.totalBits);
                 }
                 fromHostMaxWords =
                         (compilationElements.systemArchitecture.toCoreDestinationBits + fromHostMessageMaxWidth +
@@ -88,7 +85,7 @@ public class TransformGenerator {
                             ":0] ToCoreMessage;");
                 }
                 for (Connection connection : compilationElements.systemArchitecture.hostMessageRouter.connectionsWithInstanceAsSource) {
-                    module.print("  " + connection.source.resolvedPortGroup.portA.typeReference.toSVString() + " " +
+                    module.println("  " + connection.source.resolvedPortGroup.portA.typeReference.toSVString() + " " +
                             connection.source.resolvedPortGroup.portA.name + ";");
                 }
                 module.print("""
@@ -127,19 +124,22 @@ public class TransformGenerator {
                             Current <= SystemReset ? Initial : Next;
                           end
                           PresenceCycleCounterAndErrorCode PresenceCycleCounterAndErrorCodeOut;
-                          logic PresencePushValid;
-                          assign PresencePushValid = (|Current.PresenceCycleCounterAndErrorCodeIn.Presence) | (&Current.PresenceCycleCounterAndErrorCodeIn.CycleCounter) | (~(&Current.PresenceCycleCounterAndErrorCodeIn.ErrorCode));
-                          logic PresenceHasElement;
-                          logic PresencePop;
-                          logic PresenceReady;
-                          Queue #(.ELEMENT_SIZE($bits(PresenceCycleCounterAndErrorCode))) PresenceCycleCounterAndErrorCodeQueue (.Clock(Clock), .Reset(SystemReset),
-                            .PushElement(Current.PresenceCycleCounterAndErrorCodeIn), .PushValid(Current.Recording & PresencePushValid),
-                            .Front(PresenceCycleCounterAndErrorCodeOut), .HasElement(PresenceHasElement), .Pop(PresencePop), .Ready(PresenceReady));
+                          logic PresenceProducerValid;
+                          assign PresenceProducerValid = (|Current.PresenceCycleCounterAndErrorCodeIn.Presence) | (&Current.PresenceCycleCounterAndErrorCodeIn.CycleCounter) | (~(&Current.PresenceCycleCounterAndErrorCodeIn.ErrorCode));
+                          logic PresenceConsumerValid;
+                          logic PresenceConsumerReady;
+                          logic PresenceAlmostFull;
+                          Queue #(.ELEMENT_SIZE($bits(PresenceCycleCounterAndErrorCode))) PresenceCycleCounterAndErrorCodeQueue (.Clock(Clock), .SystemReset(SystemReset), .ErrorResetIn(0),
+                            .ProducerWord({Current.Recording & PresenceProducerValid, Current.PresenceCycleCounterAndErrorCodeIn}), .AlmostFull(PresenceAlmostFull),
+                            .ConsumerWord({PresenceConsumerValid, PresenceCycleCounterAndErrorCodeOut}), .ConsumerReady(PresenceConsumerReady));
                         """);
-                module.println("logic[" + (presenceInWidth - 1) + ":0] ChunkPop;");
+                module.println("logic[" + (presenceInWidth - 1) + ":0] ChunkConsumerReady;");
                 module.println(
                         "logic[" + (compilationElements.systemArchitecture.fromCoreChannelLayout.totalChannels() - 1) +
-                                ":0] ChunkReady;");
+                                ":0] Ignored;");
+                module.println(
+                        "logic[" + (compilationElements.systemArchitecture.fromCoreChannelLayout.totalChannels() - 1) +
+                                ":0] ChunkAlmostFull;");
                 module.println(
                         "Chunk[" + (compilationElements.systemArchitecture.fromCoreChannelLayout.totalChannels() - 1) +
                                 ":0] ChunkFront;");
@@ -157,11 +157,13 @@ public class TransformGenerator {
                          index++) {
                         module.println("Queue #(.ELEMENT_SIZE(" +
                                 compilationElements.systemArchitecture.fromCoreChannelLayout.channelWidth() +
-                                "), .ADDRESS_WIDTH(9)) Chunk" + index + "Queue (.Clock(Clock), .Reset(SystemReset), " +
-                                ".PushElement(TraceChunkInA[" + index +
-                                "]), .PushValid(Current.Recording && Current.PresenceCycleCounterAndErrorCodeIn.Presence[" +
-                                index + "]), " + ".Front(ChunkFront[" + index + "]), .Pop(ChunkPop[" + index +
-                                "]), .Ready(ChunkReady[" + index + "]));");
+                                "), .ADDRESS_WIDTH(9)) Chunk" + index +
+                                "Queue (.Clock(Clock), .SystemReset(SystemReset), .ErrorResetIn(0), " +
+                                ".ProducerWord({" +
+                                "Current.Recording && Current.PresenceCycleCounterAndErrorCodeIn.Presence[" + index +
+                                "], TraceChunkInA[" + index + "]}), .ConsumerWord({Ignored[" + index +
+                                "], ChunkFront[" + index + "]}), .ConsumerReady(ChunkConsumerReady[" + index +
+                                "]), .AlmostFull(ChunkAlmostFull[" + index + "]));");
                     }
                 }
                 for (int connectionIndex = 0; connectionIndex <
@@ -173,7 +175,7 @@ public class TransformGenerator {
                     addPadding(compilationElements, module, wireName, connection.fromCoreChannelRange.start(),
                             connection.fromCoreChannelRange.end(),
                             "Current.LastA.FromCoreMessages." + connection.source.instanceName + ".Value",
-                            connection.fromCoreNonBlankType);
+                            connection.source.resolvedPortGroup.nonBlankTypeReference);
                     for (int index = connection.fromCoreChannelRange.start();
                          index < connection.fromCoreChannelRange.end(); index++) {
                         int presenceInIndex =
@@ -182,15 +184,16 @@ public class TransformGenerator {
                         module.println("Queue #(.ELEMENT_SIZE(" +
                                 compilationElements.systemArchitecture.fromCoreChannelLayout.channelWidth() +
                                 "), .ADDRESS_WIDTH(9)) Chunk" + index +
-                                "Queue (.Clock(Clock), .Reset(SystemReset), .PushElement(" + wireName + "[" + index +
-                                "])," +
-                                ".PushValid(Current.Recording && Current.PresenceCycleCounterAndErrorCodeIn.Presence[" +
-                                presenceInIndex + "]), .Front(ChunkFront[" + index + "]), " + ".Pop(ChunkPop[" +
-                                presenceInIndex + "]), .Ready(ChunkReady[" + index + "]));");
+                                "Queue (.Clock(Clock), .SystemReset(SystemReset), .ErrorResetIn(0), " +
+                                ".ProducerWord({Current.Recording && Current.PresenceCycleCounterAndErrorCodeIn.Presence[" +
+                                presenceInIndex + "], " + wireName + "[" + index + "]}), .ConsumerWord({Ignored[" +
+                                index + "], ChunkFront[" + index + "]}), .ConsumerReady(ChunkConsumerReady[" +
+                                presenceInIndex + "]), .AlmostFull(ChunkAlmostFull[" + index + "]));");
                     }
                 }
             } else {
-                module.println(transformName + "State Current, Next, Initial;");
+                module.println("(* keep = \"true\" *) " + transformName + "State Current;\n" + transformName +
+                        "State Next, Initial;");
                 module.print("""
                         always_ff @(posedge Clock)
                         begin
@@ -199,12 +202,12 @@ public class TransformGenerator {
                         """);
                 if (compilationElements.includeTracing) {
                     module.println("assign Trace.State = Current;");
-                    for (Transform.PortGroup portGroup : transform.portGroups) {
-                        if (portGroup.portA != null && portGroup.portA.direction == Transform.Direction.Input) {
+                    for (PortGroup portGroup : transform.portGroups) {
+                        if (portGroup.portA != null && portGroup.portA.direction == PortDirection.Input) {
                             module.println(
                                     "assign Trace.Inputs." + portGroup.portA.name + " = " + portGroup.portA.name + ";");
                         }
-                        if (portGroup.portB != null && portGroup.portB.direction == Transform.Direction.Input) {
+                        if (portGroup.portB != null && portGroup.portB.direction == PortDirection.Input) {
                             module.println(
                                     "assign Trace.Inputs." + portGroup.portB.name + " = " + portGroup.portB.name + ";");
                         }
@@ -248,7 +251,7 @@ public class TransformGenerator {
                     module.println("  " + functionName + ".Value." + wrappedType + ".Value = Wrapped;");
                     if (subEntry.getValue()) {
                         module.println(
-                                "  " + functionName + ".Value." + wrappedType + ".Padding." + wrappedType + " = 0;");
+                                "  " + functionName + ".Value." + wrappedType + ".Padding = 0;");
                     }
                     module.println("endfunction");
                 }
@@ -327,7 +330,7 @@ public class TransformGenerator {
             module.println("  Initial = 0;");
             if (transform == compilationElements.systemArchitecture.hostMessageRouter.resolvedTransform) {
                 for (Connection connection : compilationElements.systemArchitecture.hostMessageRouter.connectionsWithInstanceAsSource) {
-                    module.println("  " + connection.source.resolvedPortGroup.portA.name + " = Current." +
+                    module.println("    " + connection.source.resolvedPortGroup.portA.name + " = Current." +
                             connection.source.resolvedPortGroup.portA.name + ";");
                 }
                 module.print("""
@@ -357,11 +360,7 @@ public class TransformGenerator {
                             SystemArchitecture.FROM_HOST_MESSAGE_WORD_WIDTH + "] = ToCoreMessageWord;");
                 }
                 for (Connection connection : compilationElements.systemArchitecture.hostMessageRouter.connectionsWithInstanceAsSource) {
-                    if (connection.kind == Connection.Kind.Queue) {
-                        module.println("  Next.To" + connection.destination.instanceName + "Writer = 0;");
-                    } else if (connection.kind == Connection.Kind.Wire) {
-                        module.println("  Next.To" + connection.destination.instanceName + " = 0;");
-                    }
+                    module.println("  Next.To" + connection.destination.instanceName + " = 0;");
                 }
                 Generator.enumerateErrorCodes(false, (errorName, errorValue) -> {
                     module.println("  if (" + errorName + "Error)");
@@ -394,24 +393,13 @@ public class TransformGenerator {
                     emitDestinationConditionBeginning(compilationElements, fromHostMaxWords, module,
                             fromHostMessageBitsWithDestination, fromHostMessageBits,
                             connection.destination.resolvedInstance.toCoreDestinationIndex,
-                            connection.destination.resolvedPortGroup.typeReference.resolvedType.totalBits);
-                    if (connection.kind == Connection.Kind.Queue) {
-                        module.println("        Next.To" + connection.destination.instanceName + "Writer.Option = 1;");
-                        if (connection.destination.resolvedPortGroup.typeReference.resolvedType.totalBits != 0) {
-                            module.println("        Next.To" + connection.destination.instanceName + "Writer.Value." +
-                                    connection.destination.resolvedPortGroup.queueNonBlankTypeReference.name +
-                                    ".Value = Next.ToCoreMessage[" + (fromHostMessageBits - 1) + ":" +
-                                    (fromHostMessageBits -
-                                            connection.destination.resolvedPortGroup.typeReference.resolvedType.totalBits) +
-                                    "];");
-                        }
-                    } else if (connection.kind == Connection.Kind.Wire) {
-                        module.println("      Next.To" + connection.destination.instanceName + " = OneOfWrapper" +
-                                connection.source.resolvedPortGroup.typeReference.name + "Option" +
-                                connection.toCoreNonBlankType.name + "(Next.ToCoreMessage[" +
-                                (fromHostMessageBits - 1) + ":" +
-                                (fromHostMessageBits - connection.toCoreNonBlankType.resolvedType.totalBits) + "]);");
-                    }
+                            connection.destination.resolvedPortGroup.nonBlankTypeReference.resolvedType.totalBits);
+                    module.println("      Next.To" + connection.destination.instanceName + " = OneOfWrapper" +
+                            connection.source.resolvedPortGroup.portA.typeReference.name + "Option" +
+                            connection.destination.resolvedPortGroup.nonBlankTypeReference.name +
+                            "(Next.ToCoreMessage[" + (fromHostMessageBits - 1) + ":" + (fromHostMessageBits -
+                            connection.destination.resolvedPortGroup.nonBlankTypeReference.resolvedType.totalBits) +
+                            "]);");
                     emitDestinationConditionEnd(fromHostMaxWords, module);
                 }
                 module.println("    end");
@@ -434,12 +422,12 @@ public class TransformGenerator {
                             (compilationElements.systemArchitecture.fromCoreChannelLayout.tracingChannels() +
                                     connectionIndex) + "] = Current.LastB.FromCoreMessages." +
                             connection.source.instanceName + ".Option == " +
-                            connection.source.resolvedPortGroup.typeReference.name + "Option" +
-                            connection.fromCoreNonBlankType.name + ";");
+                            connection.source.resolvedPortGroup.portA.typeReference.name + "Option" +
+                            connection.source.resolvedPortGroup.nonBlankTypeReference.name + ";");
                 }
                 module.print("""
-                          Next.PresenceCycleCounterAndErrorCodeIn.CycleCounter = PresencePushValid ? 0 : Current.PresenceCycleCounterAndErrorCodeIn.CycleCounter+1;
-                          if (!(PresenceReady & (&ChunkReady)))
+                          Next.PresenceCycleCounterAndErrorCodeIn.CycleCounter = PresenceProducerValid ? 0 : Current.PresenceCycleCounterAndErrorCodeIn.CycleCounter+1;
+                          if ({PresenceAlmostFull, ChunkAlmostFull} != 0)
                           begin
                             Next.StopRecording = 1;
                             Next.PresenceCycleCounterAndErrorCodeIn.ErrorCode = ErrorTraceQueueOverflow;
@@ -455,11 +443,11 @@ public class TransformGenerator {
                             connection.destination.portGroupName + ";");
                 }
                 module.print("""
-                          PresencePop = 0;
-                          ChunkPop = 0;
+                          PresenceConsumerReady = 0;
+                          ChunkConsumerReady = 0;
                           if (Current.PresenceOut == 0)
                           begin
-                            if (PresenceHasElement)
+                            if (PresenceConsumerValid)
                             begin
                         """);
                 module.print("      Next.PresenceOut = {1'b1, ~(&PresenceCycleCounterAndErrorCodeOut.ErrorCode.Value)");
@@ -489,8 +477,8 @@ public class TransformGenerator {
                     module.println("      Next.ChannelGroup = 0;");
                 }
                 module.print("""
-                              PresencePop = 1;
-                              ChunkPop = PresenceCycleCounterAndErrorCodeOut.Presence;
+                              PresenceConsumerReady = 1;
+                              ChunkConsumerReady = PresenceCycleCounterAndErrorCodeOut.Presence;
                             end
                           end
                           else
@@ -540,7 +528,7 @@ public class TransformGenerator {
             } else {
                 module.println("  Initial." + transform.entry.getAtVariableName() + " = 1;");
                 for (VariableOrPort variableOrPort : transform.variablesOrPorts) {
-                    module.println("  " + (variableOrPort instanceof Transform.Port castPort ? castPort.name :
+                    module.println("  " + (variableOrPort instanceof Port castPort ? castPort.name :
                             "Next." + variableOrPort.getName()) + " = " + mergedNextValues.get(variableOrPort) + ";");
                 }
                 for (StatementStep region : transform.regions) {

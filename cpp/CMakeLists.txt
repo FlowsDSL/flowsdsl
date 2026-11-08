@@ -31,3 +31,4 @@ endfunction()
 
 add_demo(PingResponderDemo PingResponder)
 add_demo(CalculatorDemo Calculator)
+add_demo(RandomAccessMemoryDemo RandomAccessMemoryDemo)

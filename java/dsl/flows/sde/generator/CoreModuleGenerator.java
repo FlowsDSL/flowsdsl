@@ -3,9 +3,7 @@
 
 package dsl.flows.sde.generator;
 
-import dsl.flows.sde.models.CompilationElements;
-import dsl.flows.sde.models.Connection;
-import dsl.flows.sde.models.Instance;
+import dsl.flows.sde.models.*;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -43,70 +41,52 @@ public class CoreModuleGenerator {
             if (compilationElements.includeTracing) {
                 top.println("TraceWord Trace;");
             }
-            for (Connection connection : compilationElements.systemArchitecture.connections) {
-                if (connection.kind == Connection.Kind.Queue) {
-                    top.println(
-                            connection.source.resolvedPortGroup.typeReference.name + " " + connection.getFullName() +
-                                    "Writer;");
-                    top.println(
-                            connection.source.resolvedPortGroup.typeReference.name + " " + connection.getFullName() +
-                                    "Reader;");
-                    top.println("wire " + connection.getFullName() + "Pop;");
-                    top.println("wire " + connection.getFullName() + "Ready;");
-                    top.println("wire " + connection.getFullName() + "Error;");
-                    boolean emptyElementType =
-                            connection.source.resolvedPortGroup.typeReference.resolvedType.totalBits == 0;
-                    top.println("Queue #(.ELEMENT_SIZE(" + (emptyElementType ? "0" :
-                            "$bits(" + connection.source.resolvedPortGroup.queueNonBlankTypeReference.name + ")") +
-                            "), .ADDRESS_WIDTH(" +
-                            (connection.source.resolvedPortGroup.typeReference.resolvedType.totalBits > 128 ? 3 : 5) +
-                            ")) " + connection.getFullName() +
-                            " (\n    .Clock(NetworkSendClock), .Reset(NetworkSendReset | ErrorReset),\n" +
-                            "    .PushElement(" + (emptyElementType ? "0" : connection.getFullName() + "Writer.Value." +
-                            connection.source.resolvedPortGroup.queueNonBlankTypeReference.name + ".Value") + "),\n" +
-                            "    .PushValid(" + connection.getFullName() + "Writer.Option),\n" + "    .HasElement(" +
-                            connection.getFullName() + "Reader.Option),\n" + (emptyElementType ? "" :
-                            "    .Front(" + connection.getFullName() + "Reader.Value." +
-                                    connection.source.resolvedPortGroup.queueNonBlankTypeReference.name +
-                                    ".Value),\n") + "    .Pop(" + connection.getFullName() + "Pop),\n" + "    .Ready(" +
-                            connection.getFullName() + "Ready),\n" + "    .Error(" + connection.getFullName() +
-                            "Error));");
-                } else if (connection.kind == Connection.Kind.WireWithBackpressure) {
-                    top.println(
-                            connection.source.resolvedPortGroup.typeReference.name + " " + connection.getFullName() +
-                                    "Word;");
-                    top.println("wire " + connection.getFullName() + "Ready;");
-                } else {
-                    top.println(connection.destination.resolvedPortGroup.typeReference.toSVString() + " " +
-                            connection.getFullName() + ";");
+            for (Map.Entry<String, Instance> entry : compilationElements.systemArchitecture.instances.entrySet()) {
+                if (entry.getKey().equals("Ethernet")) {
+                    continue;
                 }
+                for (PortGroup portGroup : entry.getValue().resolvedTransform.portGroups) {
+                    if (portGroup.connectionKind != null && portGroup.portA.direction == PortDirection.Output) {
+                        String fullSourceName = entry.getKey() + "_" + portGroup.name;
+                        if (portGroup.connectionKind == Connection.Kind.WireWithBackpressure) {
+                            top.println(portGroup.portA.typeReference.name + " " + fullSourceName + "Word;");
+                            top.println("wire " + fullSourceName + "Ready;");
+                        } else {
+                            top.println(portGroup.portA.typeReference.toSVString() + " " + fullSourceName + ";");
+                        }
+                    }
+                }
+            }
+            for (Connection connection : compilationElements.systemArchitecture.connections) {
                 if (connection.destination.instanceName.equals("Ethernet") &&
                         connection.destination.portGroupName.equals("Send")) {
                     if (compilationElements.includeTracing) {
-                        top.println("assign Trace.Ethernet.Send = " + connection.getFullName() + "Word;");
+                        top.println("assign Trace.Ethernet.Send = " + connection.getFullSourceName() + "Word;");
                     }
-                    top.println("assign NetworkSendWord = " + connection.getFullName() + "Word;");
+                    top.println("assign NetworkSendWord = " + connection.getFullSourceName() + "Word;");
                     if (compilationElements.includeRawEthernetFrames) {
                         top.println("assign Trace.RawUnscrambledEthernet = RawUnscrambledEthernetSendSideReg;");
                     }
-                    top.println("assign " + connection.getFullName() + "Ready = NetworkSendReady;");
+                    top.println("assign " + connection.getFullSourceName() + "Ready = NetworkSendReady;");
                 }
-                if (connection.source.instanceName.equals("Ethernet") &&
-                        connection.source.portGroupName.equals("Receive")) {
-                    top.println("assign " + connection.getFullName() + " = NetworkReceiveWithoutFCS;");
-                }
-            }
-            for (String innerEntry : compilationElements.systemArchitecture.instances.keySet()) {
-                top.println("bit " + innerEntry + "Error;");
             }
             for (Map.Entry<String, Instance> entry : compilationElements.systemArchitecture.instances.entrySet()) {
                 if (entry.getKey().equals("Ethernet")) {
                     continue;
                 }
-                top.println(entry.getValue().transformName + " " + entry.getKey() + " (");
-                top.print(
-                        "    .Clock(NetworkSendClock), .SystemReset(NetworkSendReset), .ErrorResetIn(ErrorReset), .Error(" +
-                                entry.getKey() + "Error)");
+                top.print(entry.getValue().transformName);
+                if (entry.getValue().transformName.equals(Transform.QUEUE)) {
+                    Long capacity = entry.getValue().parameters.getOrDefault("capacity", 8L);
+                    top.print(" #(.ELEMENT_SIZE($bits(" + entry.getValue().inferredQueuePortGroupType.name +
+                            ")-1), .ADDRESS_WIDTH(" + (64 - Long.numberOfLeadingZeros(capacity - 1)) + "))");
+                } else if (entry.getValue().transformName.equals(Transform.RAM)) {
+                    top.print(" #(.VALUE_WIDTH(" + entry.getValue().inferredRAMValueType.totalBits() +
+                            "), .ADDRESS_WIDTH(" + entry.getValue().inferredAddressWidth + "))");
+                }
+                top.print(" " + entry.getKey() + "\n  (.Clock(NetworkSendClock)");
+                if (!entry.getValue().transformName.equals(Transform.RAM)) {
+                    top.print(", .SystemReset(NetworkSendReset), .ErrorResetIn(ErrorReset)");
+                }
                 if (entry.getKey().equals("CMSBridge")) {
                     top.print(
                             ",\n    .Clock50MHz(Clock50MHz), .Reset50MHz(Reset50MHz), .satellite_gpio(satellite_gpio), .satellite_uart_rxd(satellite_uart_rxd), .satellite_uart_txd(satellite_uart_txd)");
@@ -116,51 +96,46 @@ public class CoreModuleGenerator {
                             ",\n    .ToCoreMessageValid(NetworkSendCurrent.ToCoreMessageValid), .ToCoreMessageWord(NetworkSendCurrent.ToCoreMessageWord)");
                     top.print(
                             ",\n    .FromCoreQueueAlmostFull(NetworkSendCurrent.FromCoreQueueAlmostFull[1]), .FromCoreMessageValid(HostMessageDispatcherFromCoreMessageValid), .FromCoreMessageWord(HostMessageDispatcherFromCoreMessageWord)");
-                    for (String instanceName : compilationElements.systemArchitecture.instances.keySet()) {
-                        top.print(",\n    ." + instanceName + "Error(" + instanceName + "Error)");
-                    }
-                    for (Connection connection : compilationElements.systemArchitecture.connections) {
-                        if (connection.kind == Connection.Kind.Queue) {
-                            top.print(",\n    ." + connection.getFullName() + "Error(" + connection.getFullName() +
-                                    "Error)");
+                    for (Map.Entry<String, Instance> instanceEntry : compilationElements.systemArchitecture.instances.entrySet()) {
+                        if (instanceEntry.getValue().resolvedTransform.errorPort != null) {
+                            top.print(",\n    ." + instanceEntry.getKey() + "Error(" + instanceEntry.getKey() +
+                                    "_Error)");
                         }
                     }
                     top.print(",\n    .ErrorResetOut(ErrorReset)");
                     if (compilationElements.includeTracing) {
                         top.print(", .Trace(Trace)");
                     }
-                } else if (compilationElements.includeTracing) {
+                } else if (compilationElements.includeTracing &&
+                        !entry.getValue().transformName.equals(Transform.QUEUE) &&
+                        !entry.getValue().transformName.equals(Transform.RAM)) {
                     top.print(",\n    .Trace(Trace." + entry.getKey() + ")");
                 }
-                for (Connection connection : entry.getValue().connectionsWithInstanceAsSource) {
-                    if (connection.kind == Connection.Kind.Queue) {
-                        top.print(",\n    ." + connection.source.portGroupName + "Writer(" + connection.getFullName() +
-                                "Writer)");
-                    } else if (connection.kind == Connection.Kind.WireWithBackpressure) {
-                        top.print(",\n    ." + connection.source.portGroupName + "Word(" + connection.getFullName() +
-                                "Word)");
-                        top.print(",\n    ." + connection.source.portGroupName + "Ready(" + connection.getFullName() +
-                                "Ready)");
-                    } else {
-                        top.print(",\n    ." + connection.source.portGroupName + "(" + connection.getFullName() + ")");
+                for (PortGroup portGroup : entry.getValue().resolvedTransform.portGroups) {
+                    if (portGroup.connectionKind != null && portGroup.portA.direction == PortDirection.Output) {
+                        String fullSourceName = entry.getKey() + "_" + portGroup.name;
+                        if (portGroup.connectionKind == Connection.Kind.WireWithBackpressure) {
+                            top.print(",\n    ." + portGroup.name + "Word(" + fullSourceName + "Word)");
+                            top.print(",\n    ." + portGroup.name + "Ready(" + fullSourceName + "Ready)");
+                        } else {
+                            top.print(",\n    ." + portGroup.name + "(" + fullSourceName + ")");
+                        }
                     }
                 }
                 for (Connection connection : entry.getValue().connectionsWithInstanceAsDestination) {
-                    if (connection.kind == Connection.Kind.Queue) {
-                        top.print(",\n    ." + connection.destination.portGroupName + "Reader(" +
-                                connection.getFullName() + "Reader)");
-                        top.print(
-                                ",\n    ." + connection.destination.portGroupName + "Pop(" + connection.getFullName() +
-                                        "Pop)");
+                    if (connection.source.resolvedInstance ==
+                            compilationElements.systemArchitecture.hostMessageRouter &&
+                            entry.getValue().transformName.equals(Transform.QUEUE)) {
+                        top.print(",\n    ." + connection.destination.portGroupName + "Word(" +
+                                connection.getFullSourceName() + ")");
                     } else if (connection.kind == Connection.Kind.WireWithBackpressure) {
-                        top.print(
-                                ",\n    ." + connection.destination.portGroupName + "Word(" + connection.getFullName() +
-                                        "Word)");
+                        top.print(",\n    ." + connection.destination.portGroupName + "Word(" +
+                                connection.getFullSourceName() + "Word)");
                         top.print(",\n    ." + connection.destination.portGroupName + "Ready(" +
-                                connection.getFullName() + "Ready)");
+                                connection.getFullSourceName() + "Ready)");
                     } else {
-                        top.print(",\n    ." + connection.destination.portGroupName + "(" + connection.getFullName() +
-                                ")");
+                        top.print(",\n    ." + connection.destination.portGroupName + "(" +
+                                connection.getFullSourceName() + ")");
                     }
                 }
                 top.println(");");

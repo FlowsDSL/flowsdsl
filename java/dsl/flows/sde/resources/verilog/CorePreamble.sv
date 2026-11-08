@@ -38,7 +38,8 @@ FromCoreWord HostMessageDispatcherFromCoreMessageWord;
 assign FromCoreMessageValid = NetworkSendCurrent.FromCoreMessageValid;
 assign FromCoreMessageWord = NetworkSendCurrent.FromCoreMessageWord;
 
-Network32Word NetworkReceiveWithoutFCS;
+Network32Word Ethernet_Receive;
+bit Ethernet_Error;
 
 always_comb
 begin
@@ -48,7 +49,8 @@ begin
   NetworkSendNext.FromCoreQueueAlmostFull = {NetworkSendCurrent.FromCoreQueueAlmostFull[0], FromCoreQueueAlmostFull};
   NetworkSendNext.FromCoreMessageValid = HostMessageDispatcherFromCoreMessageValid;
   NetworkSendNext.FromCoreMessageWord = HostMessageDispatcherFromCoreMessageWord;
-  NetworkReceiveWithoutFCS = NetworkSendCurrent.NetworkReceiveWithoutFCS;
+  Ethernet_Error = 0;
+  Ethernet_Receive = NetworkSendCurrent.NetworkReceiveWithoutFCS;
   NetworkSendNext.NetworkReceiveWithoutFCS = 0;
   if (NetworkReceiveToSendFIFODataValid)
   begin

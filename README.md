@@ -1,12 +1,14 @@
-# Flows: scaling sophistication in hardware
+# Flows
 
-A language and toolchain for writing sophisticated hardware control logic as sequential code
-with explicit clock cycles: correct by construction, and traced back to source on real hardware.
+Flows aims to turn the hardware learning curve from a wall into a gentle slope, and to make iteration faster, without
+hiding the hardware. You write sequential code, every `step` is a clock edge you placed, and the compiler builds the state
+machine.
 
-* **Explicit:** you place every cycle boundary with `step`; the compiler writes the FSM. Closer to Handel-C or Bluespec than to HLS
-  ([comparison](#related-approaches)).
-* **Correct by construction:** handshakes with backpressure, connection and driver checks, a single clock domain with crossings handled by the platform.
-* **Observable:** cycle-by-cycle traces mapped to your source, built in from the first build.
+* **Explicit:** you decide where every clock cycle ends. Closer to Bluespec than to HLS ([comparison](#related-approaches)).
+* **Observable:** cycle-by-cycle traces from the running card, mapped back to your source.
+* **Fast to iterate:** when Vivado reports a timing failure, the editor shows which step and which variables caused it
+  ([how](documentation/mappingTimingFailures/MappingTimingFailures.md)).
+* **Checked:** handshakes with backpressure, plus connection and driver checks at compile time.
 
 All traces in this documentation were captured on an Alveo U50, not in simulation. The ping responder below runs on the FPGA
 card and answers real ping requests from another computer, keeping up with 10 Gigabit Ethernet at full speed and
@@ -29,7 +31,8 @@ Flows is a language with familiar control flow (loops, branches, early exits) an
 You decide what happens in each step, and the compiler works out the hardware details that follow:
 * a transform is ordinary sequential code; the `step` keyword marks where one step ends and the next begins
 * within a step, you can assign a variable several times, just like in software ([see how](documentation/Compiler.md))
-* transforms run in parallel, connected by queues in a `system` block; a queue makes the sender wait when the receiver isn't ready
+* transforms run in parallel and are connected in a `system` block. A `wire with backpressure` makes the sender wait when
+  the receiver isn't ready, and a queue is an ordinary instance placed on such a connection to buffer between them.
 * the hardware streams every transform's state to the host, so you debug against your source (line numbers, transforms, variables),
   step by step, on the board. Tracing is part of the hardware program from the first build, so when something unexpected happens
   the trace is already there
@@ -52,120 +55,131 @@ and 66 come from).
 ## Ping example
 
 ```
-  1  /* Combined headers to read at once rather than one by one */
-  2  struct EthernetIPAndICMP {
-  3      Ethernet: EthernetHeader;
-  4      IP: IPHeader;
-  5      ICMP: ICMPHeader;
-  6  }
-  7  
-  8  /* Essential fields from incoming packets that are sent from receiver transform to sender transform */
-  9  struct ResponderHeader {
- 10      EthernetSource: EthernetAddress;
- 11      EthernetDestination: EthernetAddress;
- 12      IPSource: IPAddress;
- 13      IPDestination: IPAddress;
- 14      IPTotalLength: Bit[16];
- 15      ICMPChecksum: Bit[16];
- 16  }
- 17  
- 18  /* Fragment of incoming packet body (data following Ethernet/IP/ICMP headers) */
- 19  struct BodyWord {
- 20      Data: Bit[64];
- 21      ByteCount: Bit[4];
- 22      Last: Bit;
- 23  }
- 24  
- 25  /* This block describes a stateful transform that runs continuously, taking inputs, accumulating the state over time and producing outputs.
- 26   * At fixed time intervals, Network input bus provides next word that has next 4 bytes (+ flag indicating end of the packet).
- 27   */
- 28  transform PingResponderReceiver (Network: Network32Word, HeaderQueue: ResponderHeader, BodyQueue: BodyWord) {
- 29      while (true) {
- 30          EthernetIPAndICMP Headers = EthernetIPAndICMP{};
- 31          Bit HeadersAreComplete = 0;
- 32          /* Construct incoming network packet headers from incoming 4-byte words */
- 33          ReadFixedLength(where: Network, what: Headers, complete: HeadersAreComplete);
- 34          /* If packet is shorter than required minimum headers, skip it */
- 35          if (!HeadersAreComplete) {
- 36              continue;
- 37          }
- 38          /* Check that it's ICMP echo request packet. We still need to read the entire packet but the question
- 39           * is whether we send a response */
- 40          Bit Copy = Headers.Ethernet.EtherType == ETHERTYPE_IP && Headers.IP.Version == 4 && Headers.IP.HeaderLength == 5 &&
- 41              Headers.IP.Protocol == IP_PROTOCOL_ICMP && Headers.IP.TotalLength >= 24 && Headers.ICMP.Type == ICMP_ECHO_REQUEST;
- 42          if (Copy) {
- 43              AssertingPush(where: HeaderQueue, what: ResponderHeader{
- 44                  EthernetSource: Headers.Ethernet.Destination, EthernetDestination: Headers.Ethernet.Source,
- 45                  IPSource: Headers.IP.Destination, IPDestination: Headers.IP.Source,
- 46                  IPTotalLength: Headers.IP.TotalLength, ICMPChecksum: Headers.ICMP.ICMPChecksum });
- 47          }
- 48          /* Read rest of the packet and copy it to body queue if it's ICMP echo request packet */
- 49          BodyWord DataWord = BodyWord{};
- 50          while (true) {
- 51              ReadVariableLength(where: Network, what: DataWord);
- 52              if (Copy) {
- 53                  AssertingPush(where: BodyQueue, what: DataWord);
- 54              }
- 55              if (DataWord.Last) {
- 56                  break;
- 57              }
- 58          }
- 59          step;
- 60      }
- 61  }
- 62  
- 63  /* This transform is responsible for driving the network port sender interface. For each request enqueued by Receiver
- 64   * transform, writes an echo reply: header with swapped addresses and adjusted checksums, then the original body
- 65   */
- 66  transform PingResponderSender (Network: Network32Word, HeaderQueue: ResponderHeader, BodyQueue: BodyWord) {
- 67      while (true) {
- 68          /* Check if there's entry in header queue */
- 69          if (HeaderQueueReader is ResponderHeader) {
- 70              /* If there is, copy it to local variable and pop it off the queue */
- 71              ResponderHeader Header = HeaderQueueReader.ResponderHeader;
- 72              HeaderQueuePop = 1;
- 73              /* Calculate checksums
- 74               * IP checksum is calculated from scratch
- 75               * 0x5501 is 0x4500 (version+header length) + 0x1000 (time to live) + 0x0001 (ICMP protocol). Identification and flags header fields are 0
- 76               * ICMP checksum is calculated from original (presumably correct checksum) by adjusting it for replacing
- 77               * echo request (8) with echo response (0) in high byte of 16-bit packet word
- 78               */
- 79              Bit[16] IPChecksum = ~InternetChecksum(0x5501, Header.IPTotalLength, Header.IPSource, Header.IPDestination);
- 80              Bit[16] ICMPChecksum = InternetChecksum(Header.ICMPChecksum, 0x800);
- 81              /* Start writing on the next step - checksum calculations are too slow to fit in same step as WriteFixedLength */
- 82              step;
- 83              /* Write header */
- 84              WriteFixedLength(where: Network, what: EthernetIPAndICMP{
- 85                  Ethernet: EthernetHeader{Destination: Header.EthernetDestination, Source: Header.EthernetSource, EtherType: ETHERTYPE_IP},
- 86                  IP: IPHeader{Version: 4, HeaderLength: 5, HeaderChecksum: IPChecksum, TimeToLive: 0x10, TotalLength: Header.IPTotalLength,
- 87                               Protocol: IP_PROTOCOL_ICMP, Source: Header.IPSource, Destination: Header.IPDestination},
- 88                  ICMP: ICMPHeader{Type: ICMP_ECHO_RESPONSE, ICMPChecksum: ICMPChecksum}});
- 89              while (true) {
- 90                  /* Request body queue should not be empty by now because we are behind Receiver by at least 10 steps that it takes to
- 91                   * write out headers
- 92                   */
- 93                  BodyWord DataWord = BodyQueueReader.BodyWord;
- 94                  BodyQueuePop = 1;
- 95                  WriteVariableLength(where: Network, what: DataWord);
- 96                  if (DataWord.Last) {
- 97                      break;
- 98                  }
- 99              }
-100          }
-101          step;
-102      }
-103  }
-104  
-105  system {
-106      instance Receiver: PingResponderReceiver;
-107      instance Sender: PingResponderSender;
-108      /* Native module connecting to Ethernet port */
-109      wire Ethernet.Receive -> Receiver.Network;
-110      queue Receiver.HeaderQueue -> Sender.HeaderQueue;
-111      queue Receiver.BodyQueue -> Sender.BodyQueue;
-112      wire with backpressure Sender.Network -> Ethernet.Send;
-113  }
-114  
+  1  // SPDX-License-Identifier: Apache-2.0
+  2  // Copyright 2026 Flows author <flows.dsl@proton.me>
+  3  
+  4  /* Combined headers to read at once rather than one by one */
+  5  struct EthernetIPAndICMP {
+  6      Ethernet: EthernetHeader;
+  7      IP: IPHeader;
+  8      ICMP: ICMPHeader;
+  9  }
+ 10  
+ 11  /* Essential fields from incoming packets that are sent from receiver transform to sender transform */
+ 12  struct ResponderHeader {
+ 13      EthernetSource: EthernetAddress;
+ 14      EthernetDestination: EthernetAddress;
+ 15      IPSource: IPAddress;
+ 16      IPDestination: IPAddress;
+ 17      IPTotalLength: Bit[16];
+ 18      ICMPChecksum: Bit[16];
+ 19  }
+ 20  
+ 21  oneof BlankOrResponderHeader { Blank, ResponderHeader }
+ 22  
+ 23  /* Fragment of incoming packet body (data following Ethernet/IP/ICMP headers) */
+ 24  struct BodyWord {
+ 25      Data: Bit[64];
+ 26      ByteCount: Bit[4];
+ 27      Last: Bit;
+ 28  }
+ 29  
+ 30  oneof BlankOrBodyWord { Blank, BodyWord }
+ 31  
+ 32  /* This block describes a stateful transform that runs continuously, taking inputs, accumulating the state over time and producing outputs.
+ 33   * At fixed time intervals, "Network" input bus provides next word that has next 4 bytes (+ flag indicating end of the packet).
+ 34   */
+ 35  transform PingResponderReceiver (Network: Network32Word, HeaderQueue: BlankOrResponderHeader, BodyQueue: BlankOrBodyWord) {
+ 36      while (true) {
+ 37          EthernetIPAndICMP Headers = EthernetIPAndICMP{};
+ 38          Bit HeadersAreComplete = 0;
+ 39          /* Construct incoming network packet headers from incoming 4-byte words */
+ 40          ReadFixedLength(where: Network, what: Headers, complete: HeadersAreComplete);
+ 41          /* If packet is shorter than required minimum headers, skip it */
+ 42          if (!HeadersAreComplete) {
+ 43              continue;
+ 44          }
+ 45          /* Check that it's ICMP echo request packet. We still need to read the entire packet but the question
+ 46           * is whether we send a response */
+ 47          Bit Copy = Headers.Ethernet.EtherType == ETHERTYPE_IP && Headers.IP.Version == 4 && Headers.IP.HeaderLength == 5 &&
+ 48              Headers.IP.Protocol == IP_PROTOCOL_ICMP && Headers.IP.TotalLength >= 24 && Headers.ICMP.Type == ICMP_ECHO_REQUEST;
+ 49          if (Copy) {
+ 50              AssertingPush(where: HeaderQueue, what: ResponderHeader{
+ 51                  EthernetSource: Headers.Ethernet.Destination, EthernetDestination: Headers.Ethernet.Source,
+ 52                  IPSource: Headers.IP.Destination, IPDestination: Headers.IP.Source,
+ 53                  IPTotalLength: Headers.IP.TotalLength, ICMPChecksum: Headers.ICMP.ICMPChecksum });
+ 54          }
+ 55          /* Read rest of the packet and copy it to body queue if it's ICMP echo request packet */
+ 56          BodyWord DataWord = BodyWord{};
+ 57          while (true) {
+ 58              ReadVariableLength(where: Network, what: DataWord);
+ 59              if (Copy) {
+ 60                  AssertingPush(where: BodyQueue, what: DataWord);
+ 61              }
+ 62              if (DataWord.Last) {
+ 63                  break;
+ 64              }
+ 65          }
+ 66          step;
+ 67      }
+ 68  }
+ 69  
+ 70  /* This transform is responsible for driving the network port sender interface. For each request enqueued by Receiver
+ 71   * transform, writes an echo reply: header with swapped addresses and adjusted checksums, then the original body
+ 72   */
+ 73  transform PingResponderSender (Network: Network32Word, HeaderQueue: BlankOrResponderHeader, BodyQueue: BlankOrBodyWord) {
+ 74      while (true) {
+ 75          /* Check if there's entry in header queue */
+ 76          if (HeaderQueueWord is ResponderHeader) {
+ 77              /* If there is, copy it to local variable and pop it off the queue */
+ 78              ResponderHeader Header = HeaderQueueWord.ResponderHeader;
+ 79              HeaderQueueReady = 1;
+ 80              /* Calculate checksums
+ 81               * IP checksum is calculated from scratch
+ 82               * 0x5501 is 0x4500 (version+header length) + 0x1000 (time to live) + 0x0001 (ICMP protocol). Identification and flags header fields are 0
+ 83               * ICMP checksum is calculated from original (presumably correct checksum) by adjusting it for replacing
+ 84               * echo request (8) with echo response (0) in high byte of 16-bit packet word
+ 85               */
+ 86              Bit[16] IPChecksum = ~InternetChecksum(0x5501, Header.IPTotalLength, Header.IPSource.Value, Header.IPDestination.Value);
+ 87              Bit[16] ICMPChecksum = InternetChecksum(Header.ICMPChecksum, 0x800);
+ 88              /* Start writing on the next step - checksum calculations are too slow to fit in same step as WriteFixedLength */
+ 89              step;
+ 90              /* Write header */
+ 91              WriteFixedLength(where: Network, what: EthernetIPAndICMP{
+ 92                  Ethernet: EthernetHeader{Destination: Header.EthernetDestination, Source: Header.EthernetSource, EtherType: ETHERTYPE_IP},
+ 93                  IP: IPHeader{Version: 4, HeaderLength: 5, HeaderChecksum: IPChecksum, TimeToLive: 0x10, TotalLength: Header.IPTotalLength,
+ 94                               Protocol: IP_PROTOCOL_ICMP, Source: Header.IPSource, Destination: Header.IPDestination},
+ 95                  ICMP: ICMPHeader{Type: ICMP_ECHO_RESPONSE, ICMPChecksum: ICMPChecksum}});
+ 96              while (true) {
+ 97                  /* Request body queue should not be empty by now because we are behind Receiver by at least 10 steps that it takes to
+ 98                   * write out headers
+ 99                   */
+100                  BodyWord DataWord = BodyWord{};
+101                  AssertingPop(where: BodyQueue, what: DataWord);
+102                  WriteVariableLength(where: Network, what: DataWord);
+103                  if (DataWord.Last) {
+104                      break;
+105                  }
+106              }
+107          }
+108          step;
+109      }
+110  }
+111  
+112  system {
+113      instance Receiver: PingResponderReceiver;
+114      instance Sender: PingResponderSender;
+115      instance HeaderQueue: Queue;
+116      instance BodyQueue: Queue(capacity: 16);
+117      /* Native module connecting to Ethernet port */
+118      wire Ethernet.Receive -> Receiver.Network;
+119      wire with backpressure Receiver.HeaderQueue -> HeaderQueue.Producer;
+120      wire with backpressure HeaderQueue.Consumer -> Sender.HeaderQueue;
+121      wire with backpressure Receiver.BodyQueue -> BodyQueue.Producer;
+122      wire with backpressure BodyQueue.Consumer -> Sender.BodyQueue;
+123      wire with backpressure Sender.Network -> Ethernet.Send;
+124  }
+125  
 ```
 
 ## How is this different from software?
@@ -200,59 +214,67 @@ after the ICMP type byte arrives, which is the first moment the program knows it
 the request is still being received. The gap in data sent is caused by Ethernet interface not being ready to accept more
 data (counterpart of receive gap explained on [this page](documentation/ReadFixedLength.md)).
 
-<table><tr><td rowspan=4 colspan=1>Time</td><td rowspan=1 colspan=1>Sender</td><td rowspan=1 colspan=3>Ethernet</td><td rowspan=1 colspan=3>Receiver</td></tr>
-<tr><td rowspan=1 colspan=1>Inputs</td><td rowspan=3 colspan=1>Data</td><td rowspan=3 colspan=1>Byte<br/>Count</td><td rowspan=3 colspan=1>Last</td><td rowspan=1 colspan=3>Inputs</td></tr>
-<tr><td rowspan=2 colspan=1>Network<br/>Ready</td><td rowspan=1 colspan=3>Network</td></tr>
+<table><tr><td rowspan=4 colspan=1>Time</td><td rowspan=1 colspan=3>Receiver</td><td rowspan=1 colspan=3>Ethernet</td><td rowspan=1 colspan=1>Sender</td></tr>
+<tr><td rowspan=1 colspan=3>Inputs</td><td rowspan=1 colspan=3>Send</td><td rowspan=1 colspan=1>Inputs</td></tr>
+<tr><td rowspan=1 colspan=3>Network</td><td rowspan=2 colspan=1>Data</td><td rowspan=2 colspan=1>Byte<br/>Count</td><td rowspan=2 colspan=1>Last</td><td rowspan=2 colspan=1>Network<br/>Ready</td></tr>
 <tr><td rowspan=1 colspan=1>Data</td><td rowspan=1 colspan=1>Byte<br/>Count</td><td rowspan=1 colspan=1>Last</td></tr>
-<tr><td><code></code></td><td><code>1</code></td><td><code>00000000</code></td><td><code>0</code></td><td><code>0</code></td><td><code>00000000</code></td><td><code>0</code></td><td><code>0</code></td></tr>
-<tr><td><code>+ 1,688,113,826</code></td><td></td><td></td><td></td><td></td><td><code>00005e00</code></td><td><code>4</code></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>53020000</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>5e005301</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>08004500</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>00542de8</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>00000000</code></td><td><code>0</code></td><td></td></tr>
-<tr><td><code>+ 2</code></td><td></td><td></td><td></td><td></td><td><code>40004001</code></td><td><code>4</code></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>f8590a00</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>00080a00</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>00600800</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>b6530003</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td></td><td></td><td></td><td><code>00017245</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>00005e00</code></td><td><code>4</code></td><td></td><td><code>ca6a0000</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>53010000</code></td><td></td><td></td><td><code>00003c25</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td><code>0</code></td><td><code>5e005302</code></td><td></td><td></td><td><code>0a000000</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td><code>1</code></td><td></td><td></td><td></td><td><code>00001011</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>08004500</code></td><td></td><td></td><td><code>12131415</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>00540000</code></td><td></td><td></td><td><code>16171819</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>00001001</code></td><td></td><td></td><td><code>1a1b1c1d</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>96420a00</code></td><td></td><td></td><td><code>1e1f2021</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>00600a00</code></td><td></td><td></td><td><code>22232425</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>00080000</code></td><td></td><td></td><td><code>26272829</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>be530003</code></td><td></td><td></td><td><code>2a2b2c2d</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>00017245</code></td><td></td><td></td><td><code>2e2f3031</code></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>ca6a0000</code></td><td></td><td></td><td><code>00000000</code></td><td><code>0</code></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>00003c25</code></td><td></td><td></td><td><code>32333435</code></td><td><code>4</code></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>0a000000</code></td><td></td><td></td><td><code>3637a503</code></td><td><code>2</code></td><td><code>1</code></td></tr>
-<tr><td><code>+ 1</code></td><td><code>0</code></td><td><code>00001011</code></td><td></td><td></td><td><code>00000000</code></td><td><code>0</code></td><td><code>0</code></td></tr>
-<tr><td><code>+ 2</code></td><td><code>1</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>12131415</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>16171819</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>1a1b1c1d</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>1e1f2021</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>22232425</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>26272829</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>2a2b2c2d</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>2e2f3031</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>32333435</code></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td></td><td><code>3637a503</code></td><td><code>2</code></td><td><code>1</code></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td><code>0</code></td><td><code>00000000</code></td><td><code>0</code></td><td><code>0</code></td><td></td><td></td><td></td></tr>
-<tr><td><code>+ 1</code></td><td><code>1</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>- 503,745,651</code></td><td><code>00000000</code></td><td><code>0</code></td><td><code>0</code></td><td><code>00000000</code></td><td><code>0</code></td><td><code>0</code></td><td><code>1</code></td></tr>
+<tr><td><code>- 8</code></td><td><code>00005e00</code></td><td><code>4</code></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>- 7</code></td><td><code>53020000</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>- 6</code></td><td><code>5e005301</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>- 5</code></td><td><code>08004500</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>- 4</code></td><td><code>00544c5e</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>- 3</code></td><td><code>40004001</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>- 2</code></td><td><code>d9e30a00</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>- 1</code></td><td><code>00080a00</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code></code></td><td><code>00600800</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 1</code></td><td><code>4d780003</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 2</code></td><td><code>000223f0</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 3</code></td><td><code>eb6a0000</code></td><td></td><td></td><td><code>00005e00</code></td><td><code>4</code></td><td></td><td></td></tr>
+<tr><td><code>+ 4</code></td><td><code>0000d354</code></td><td></td><td></td><td><code>53010000</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 5</code></td><td><code>09000000</code></td><td></td><td></td><td><code>5e005302</code></td><td></td><td></td><td><code>0</code></td></tr>
+<tr><td><code>+ 6</code></td><td><code>00001011</code></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 7</code></td><td><code>12131415</code></td><td></td><td></td><td></td><td></td><td></td><td><code>1</code></td></tr>
+<tr><td><code>+ 8</code></td><td><code>16171819</code></td><td></td><td></td><td><code>08004500</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 9</code></td><td><code>1a1b1c1d</code></td><td></td><td></td><td><code>00540000</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 10</code></td><td><code>1e1f2021</code></td><td></td><td></td><td><code>00001001</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 11</code></td><td><code>00000000</code></td><td><code>0</code></td><td></td><td><code>96420a00</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 12</code></td><td></td><td></td><td></td><td><code>00600a00</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 13</code></td><td><code>22232425</code></td><td><code>4</code></td><td></td><td><code>00080000</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 14</code></td><td><code>26272829</code></td><td></td><td></td><td><code>55780003</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 15</code></td><td><code>2a2b2c2d</code></td><td></td><td></td><td><code>000223f0</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 16</code></td><td><code>2e2f3031</code></td><td></td><td></td><td><code>eb6a0000</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 17</code></td><td><code>00000000</code></td><td><code>0</code></td><td></td><td><code>0000d354</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 18</code></td><td><code>32333435</code></td><td><code>4</code></td><td></td><td><code>09000000</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 19</code></td><td><code>3637b8d3</code></td><td><code>2</code></td><td><code>1</code></td><td><code>00001011</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 20</code></td><td><code>00000000</code></td><td><code>0</code></td><td><code>0</code></td><td><code>12131415</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 21</code></td><td></td><td></td><td></td><td><code>16171819</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 22</code></td><td></td><td></td><td></td><td><code>1a1b1c1d</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 23</code></td><td></td><td></td><td></td><td><code>1e1f2021</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 24</code></td><td></td><td></td><td></td><td><code>22232425</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 25</code></td><td></td><td></td><td></td><td><code>26272829</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 26</code></td><td></td><td></td><td></td><td><code>2a2b2c2d</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 27</code></td><td></td><td></td><td></td><td><code>2e2f3031</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 28</code></td><td></td><td></td><td></td><td><code>32333435</code></td><td></td><td></td><td></td></tr>
+<tr><td><code>+ 29</code></td><td></td><td></td><td></td><td><code>3637b8d3</code></td><td><code>2</code></td><td><code>1</code></td><td><code>0</code></td></tr>
+<tr><td><code>+ 31</code></td><td></td><td></td><td></td><td></td><td></td><td></td><td><code>1</code></td></tr>
+<tr><td><code>+ 32</code></td><td></td><td></td><td></td><td><code>00000000</code></td><td><code>0</code></td><td><code>0</code></td><td><code>0</code></td></tr>
+<tr><td><code>+ 33</code></td><td></td><td></td><td></td><td></td><td></td><td></td><td><code>1</code></td></tr>
 </table>
 
 ## Where next?
 
+Getting started
 * [From source to trace](documentation/CompletePath.md) page shows how to install Flows, build the `PingResponder` example, run it on
   FPGA, collect the trace
+
+Examples
 * [Software-hardware co-design](documentation/MessageExchange.md) page shows how to exchange messages with host software.
+* [Random access memory](documentation/RandomAccessMemory.md) page shows an example of simple service that uses RAM
+* [Integrating Flows-generated modules with SystemVerilog](documentation/integratingWithSystemVerilog/IntegratingWithSystemVerilog.md)
+  page shows how Flows transforms can be integrated with native SystemVerilog
+
+Under the hood
 * [Ethernet under the hood](documentation/Ethernet.md) page shows details of how Ethernet works below the packet level
 * [How ReadFixedLength macro is implemented](documentation/ReadFixedLength.md) page shows what the `ReadFixedLength` macro expands 
   into
@@ -277,21 +299,23 @@ I have other projects competing for my time, so expect progress to be steady but
 
 ### Language and compiler
 
-* An output port group can connect to only one destination; fan-out from wires is rejected by the compiler (needs a small change)
-* AssertingPush and AssertingPop don't end the step, so using the same queue twice in one step with them acts on one slot: the
-  second push replaces the first, and the second pop reads the same element again. The compiler doesn't check this yet.
-  `BlockingPush` and `BlockingPop` end their step, so they're safe
-* Accessing a field of a `oneof` doesn't check which option is currently stored; reading the wrong option returns that option's
-  bits reinterpreted
-* Pop works on queues only; Push works on queues and wires with backpressure
+* AssertingPush and AssertingPop don't end the step. If the same queue is pushed or popped twice in one step, both act
+  on one slot: the later push replaces the earlier one, and the later pop reads the same element again. The compiler
+  doesn't check this yet. `BlockingPush` and `BlockingPop` end the step after themselves, so they're safe to follow with
+  another operation on that queue, but not to precede with an asserting one.
+* Accessing a field of a `oneof` doesn't check which option is currently stored; reading the wrong option returns that
+  option's bits reinterpreted
+* `Push` works with wires with backpressure: a queue, `Ethernet.Send` or another transform. `Pop` works with those and
+  also with plain wires, where it waits for a non-Blank word but the sender doesn't wait, so a word that arrives while
+  the receiver isn't popping is lost. `Pop` needs a wire of type `BlankOrWord` (`oneof`); `Push` works with both
+  `BlankOrWord` and `Word`
 * Transforms that are declared but never instantiated are checked for errors but not generated
 
 ### Building
 
 * Tested on specific versions of toolchain (Ubuntu 22.04, Vivado 2023.2, JDK 22+)
-* Timing closure is not guaranteed (by design). When Vivado reports a timing failure, the usual cause is a step that does
-  too much (wide arithmetic or deep function trees); splitting it with another `step` typically fixes it. Mapping timing
-  failures back to source lines is the top planned compiler feature.
+* Timing closure is not guaranteed (by design). When that happens, the editor shows the step and variables on the
+  failing path [(more details on this page)](documentation/mappingTimingFailures/MappingTimingFailures.md).
 
 ### Future development
 
@@ -300,8 +324,8 @@ Flows is meant to grow as a platform: language, compiler, and tooling together. 
 * Language:
   * General Assert function
   * Verification of type-safe union option access (verifying type option before accessing fields)
+  * Plugging of native SystemVerilog module into Flows project
 * Compiler:
-  * Mapping timing violations back to source code
   * Liveness analysis (which registers need to be saved in which steps)
   * Read/Write macros unrolling to enhance timing
   * HBM/DDR support

@@ -120,13 +120,13 @@ class NameAndTypeResolver {
             case StatementMacroPush cast -> {
                 resolveNamesAndTypeReferences(cast.what);
                 cast.portGroupResolved = resolvePortGroupForPushPopMacros(cast.portGroupName, cast.locationRange,
-                        cast.what, true, Transform.Direction.Output);
+                        cast.what, PortDirection.Output);
                 return;
             }
             case StatementMacroPop cast -> {
                 resolveNamesAndTypeReferences(cast.what);
                 cast.portGroupResolved = resolvePortGroupForPushPopMacros(cast.portGroupName, cast.locationRange,
-                        cast.what, false, Transform.Direction.Input);
+                        cast.what, PortDirection.Input);
                 return;
             }
             case null, default -> {
@@ -138,11 +138,10 @@ class NameAndTypeResolver {
         throw new RuntimeException("Unhandled case");
     }
 
-    private Transform.PortGroup resolvePortGroupForPushPopMacros(String portGroupName,
-                                                                 SourceFilenameAndLocationRange locationRange,
-                                                                 Expression what, boolean wireWithBackpressureOk,
-                                                                 Transform.Direction direction) {
-        Transform.PortGroup result = transform.findPortGroup(portGroupName);
+    private PortGroup resolvePortGroupForPushPopMacros(String portGroupName,
+                                                       SourceFilenameAndLocationRange locationRange,
+                                                       Expression what, PortDirection direction) {
+        PortGroup result = transform.findPortGroup(portGroupName);
         if (result == null) {
             compilationErrorList.addError("Port group '" + portGroupName + "' doesn't exist", locationRange);
             return null;
@@ -150,10 +149,14 @@ class NameAndTypeResolver {
         if (result.connectionKind == null) {
             return null;
         }
-        if (result.connectionKind != Connection.Kind.Queue &&
-                !(wireWithBackpressureOk && result.connectionKind == Connection.Kind.WireWithBackpressure)) {
-            compilationErrorList.addError("Target port group must be connected to a queue" +
-                    (wireWithBackpressureOk ? " or wire with backpressure" : ""), locationRange);
+        if (direction == PortDirection.Output && result.connectionKind != Connection.Kind.WireWithBackpressure) {
+            compilationErrorList.addError("Target port group must be connected to a wire with backpressure",
+                    locationRange);
+            return null;
+        }
+        if (direction == PortDirection.Input && result.nonBlankTypeReference == null) {
+            compilationErrorList.addError(
+                    "Target port group type must be oneof with two options: Blank and element type", locationRange);
             return null;
         }
         if (result.portA.direction != direction) {
@@ -161,15 +164,8 @@ class NameAndTypeResolver {
                     result.locationRange);
             return null;
         }
-        if (result.connectionKind == Connection.Kind.Queue) {
-            if (result.queueNonBlankTypeReference == null) {
-                return null;
-            }
-            compilationElements.addOneOfWrapper(result.typeReference, result.queueNonBlankTypeReference);
-        }
-        if (what.resolvedTypeReference != null &&
-                (result.connectionKind == Connection.Kind.Queue ? result.queueNonBlankTypeReference :
-                        result.typeReference).resolvedType != what.resolvedTypeReference.resolvedType) {
+        if (what.resolvedTypeReference != null && (result.nonBlankTypeReference != null ? result.nonBlankTypeReference :
+                result.portA.typeReference).resolvedType != what.resolvedTypeReference.resolvedType) {
             compilationErrorList.addError("'what' parameter must have same type as port", what.locationRange);
             return null;
         }
@@ -358,7 +354,8 @@ class NameAndTypeResolver {
                                 cast.resolvedTypeReference = new TypeReference(null, "Bit",
                                         compilationElements.BIT_TYPE, Math.max(cast.a.resolvedTypeReference.arraySize,
                                         cast.b.resolvedTypeReference.arraySize) +
-                                        (cast.kind == ExpressionBinaryOperator.Kind.BitwiseOr || cast.kind == ExpressionBinaryOperator.Kind.BitwiseXOr ? 0 : 1));
+                                        (cast.kind == ExpressionBinaryOperator.Kind.BitwiseOr ||
+                                                cast.kind == ExpressionBinaryOperator.Kind.BitwiseXOr ? 0 : 1));
                             } else {
                                 compilationErrorList.addError(cast.kind + " operator requires two Bit arrays",
                                         cast.locationRange);
@@ -381,11 +378,11 @@ class NameAndTypeResolver {
                 if (cast.sub.resolvedTypeReference != null) {
                     if (cast.sub.resolvedTypeReference.resolvedType instanceof BitType &&
                             (cast.sub.resolvedTypeReference.arraySize == null) ==
-                                    (cast.kind == ExpressionUnaryOperator.Kind.LogicalNot)) {
+                                    (cast.kind == ExpressionUnaryOperator.Kind.BooleanNot)) {
                         cast.resolvedTypeReference = cast.sub.resolvedTypeReference;
                     } else {
                         compilationErrorList.addError(cast.kind + " operator takes " +
-                                (cast.kind == ExpressionUnaryOperator.Kind.LogicalNot ? "bit" : "bit array") +
+                                (cast.kind == ExpressionUnaryOperator.Kind.BooleanNot ? "bit" : "bit array") +
                                 " as its operand", cast.locationRange);
                     }
                 }
@@ -426,7 +423,7 @@ class NameAndTypeResolver {
         if (constantDeclaration != null) {
             return constantDeclaration;
         }
-        Transform.Port port = transform.findPort(name);
+        Port port = transform.findPort(name);
         if (port != null) {
             return port;
         }
@@ -442,16 +439,16 @@ class NameAndTypeResolver {
         return variableWithScope.variable();
     }
 
-    private Transform.PortGroup resolvePortGroupForReadWriteMacros(Transform transform,
-                                                                   SourceFilenameAndLocationRange portGroupLocationRange,
-                                                                   String portGroupName, Expression what,
-                                                                   boolean variableLength, boolean isWrite) {
-        Transform.PortGroup portGroupResolved = transform.findPortGroup(portGroupName);
-        Transform.PortGroup result = null;
+    private PortGroup resolvePortGroupForReadWriteMacros(Transform transform,
+                                                         SourceFilenameAndLocationRange portGroupLocationRange,
+                                                         String portGroupName, Expression what,
+                                                         boolean variableLength, boolean isWrite) {
+        PortGroup portGroupResolved = transform.findPortGroup(portGroupName);
+        PortGroup result = null;
         if (portGroupResolved == null) {
             compilationErrorList.addError("Port group '" + portGroupName + "' doesn't exist", portGroupLocationRange);
         } else if (portGroupResolved.portA == null) {
-        } else if ((portGroupResolved.portA.direction == Transform.Direction.Output) != isWrite) {
+        } else if ((portGroupResolved.portA.direction == PortDirection.Output) != isWrite) {
             compilationErrorList.addError(
                     "Port group '" + portGroupName + "' should be connected as " + (isWrite ? "source" : "destination"),
                     portGroupLocationRange);
