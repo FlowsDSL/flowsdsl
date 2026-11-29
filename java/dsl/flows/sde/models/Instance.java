@@ -9,6 +9,8 @@ import dsl.flows.sde.parser.SourceFilenameAndLocationRange;
 import java.util.*;
 
 public class Instance {
+    public static final String ETHERNET = "Ethernet";
+
     public final SourceFilenameAndLocationRange locationRange;
     public final String transformName;
     public final Map<String, Long> parameters;

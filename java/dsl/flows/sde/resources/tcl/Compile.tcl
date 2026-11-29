@@ -85,6 +85,15 @@ if {[file exists flows.xpr]} {
       CONFIG.RX_USER_DATA_WIDTH {32} \
       CONFIG.TX_USER_DATA_WIDTH {32} \
     ] [get_ips EthernetSerializerDeserializerBlock]
+    create_ip -name hbm -vendor xilinx.com -library ip -version 1.0 -module_name HighBandwidthMemoryBlock
+    set_property -dict [list \
+      CONFIG.USER_APB_EN {false} \
+      CONFIG.USER_HBM_DENSITY {8GB} \
+      CONFIG.USER_APB_PCLK_0 {50} \
+      CONFIG.USER_APB_PCLK_1 {50} \
+      CONFIG.USER_SWITCH_ENABLE_00 {FALSE} \
+      CONFIG.USER_SWITCH_ENABLE_01 {FALSE} \
+    ] [get_ips HighBandwidthMemoryBlock]
     add_files -fileset constrs_1 Top.xdc
     generate_target all [get_ips]
     create_ip_run [get_files -of_objects [get_fileset sources_1] flows.srcs/sources_1/ip/PCIEBlock/PCIEBlock.xci]
@@ -94,14 +103,20 @@ if {[file exists flows.xpr]} {
     create_ip_run [get_files -of_objects [get_fileset sources_1] flows.srcs/sources_1/ip/ClockWizardBlock50MHz/ClockWizardBlock50MHz.xci]
     create_ip_run [get_files -of_objects [get_fileset sources_1] flows.srcs/sources_1/ip/ProcessorSystemResetBlock/ProcessorSystemResetBlock.xci]
     create_ip_run [get_files -of_objects [get_fileset sources_1] flows.srcs/sources_1/ip/EthernetSerializerDeserializerBlock/EthernetSerializerDeserializerBlock.xci]
-    launch_runs PCIEBlock_synth_1 UtilityBufferBlock_synth_1 FlashProgrammerBlock_synth_1 CMSSubsystemBlock_synth_1 ClockWizardBlock50MHz_synth_1 ProcessorSystemResetBlock_synth_1 EthernetSerializerDeserializerBlock_synth_1 -jobs 11
-    wait_on_runs PCIEBlock_synth_1 UtilityBufferBlock_synth_1 FlashProgrammerBlock_synth_1 CMSSubsystemBlock_synth_1 ClockWizardBlock50MHz_synth_1 ProcessorSystemResetBlock_synth_1 EthernetSerializerDeserializerBlock_synth_1
+    create_ip_run [get_files -of_objects [get_fileset sources_1] flows.srcs/sources_1/ip/HighBandwidthMemoryBlock/HighBandwidthMemoryBlock.xci]
+    set jobs [expr {max(1, [exec nproc] - 1)}]
+    launch_runs PCIEBlock_synth_1 UtilityBufferBlock_synth_1 FlashProgrammerBlock_synth_1 CMSSubsystemBlock_synth_1 ClockWizardBlock50MHz_synth_1 ProcessorSystemResetBlock_synth_1 EthernetSerializerDeserializerBlock_synth_1 HighBandwidthMemoryBlock_synth_1 -jobs $jobs
+    wait_on_runs PCIEBlock_synth_1 UtilityBufferBlock_synth_1 FlashProgrammerBlock_synth_1 CMSSubsystemBlock_synth_1 ClockWizardBlock50MHz_synth_1 ProcessorSystemResetBlock_synth_1 EthernetSerializerDeserializerBlock_synth_1 HighBandwidthMemoryBlock_synth_1
 }
 add_files -fileset sources_1 $::env(ALL_SOURCE_FILES)
 reset_run synth_1
 reset_run impl_1
 update_compile_order -fileset sources_1
 synth_design -top Top -part XCU50-FSVH2104-2-E -flatten_hierarchy none
+if {[llength [get_cells -quiet HighBandwidthMemory]] > 0} {
+  connect_debug_port dbg_hub/clk [get_nets */APB_0_PCLK]
+  set_property C_USER_SCAN_CHAIN 1 [get_debug_cores dbg_hub]
+}
 write_checkpoint -force synthesized.dcp
 opt_design
 place_design
@@ -171,4 +186,18 @@ if {[llength $latches] > 0} {
 }
 write_bitstream -force top.bit
 write_cfgmem -force -format mcs -interface spix4 -size 128 -loadbit "up 0x01002000 top.bit" -file "top.mcs"
+set re {^\|\s*%s\*?\s*\|\s*([0-9.]+)\s*\|.*\|\s*([0-9.]+)\s*\|\s*[0-9.<]+\s*\|\s*$}
+set sites {LUT {CLB\s+LUTs} FF {CLB\s+Registers} BRAM {Block\s+RAM\s+Tile} URAM URAM DSP DSPs}
+set rpt [report_utilization -return_string]
+foreach {label site} $sites {
+  if {[regexp -line [format $re $site] $rpt -> used avail]} { puts "#Capacity $label $avail" }
+}
+foreach cell [lsort [get_cells -filter {IS_PRIMITIVE == 0} CoreInstance/*]] {
+  set crpt [report_utilization -cells $cell -return_string]
+  set mod {}
+  puts "#Module [file tail $cell]"
+  foreach {label site} $sites {
+      if {[regexp -line [format $re $site] $crpt -> used avail]} { puts "#Utilization $label $used" }
+  }
+}
 puts {#Success}

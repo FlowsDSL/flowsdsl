@@ -3,11 +3,16 @@
 import Types::*;
 
 module Core (
-    input wire NetworkReceiveClock, input wire NetworkReceiveReset, input Network32Word NetworkReceiveWord,
-    input wire NetworkSendClock, input wire NetworkSendReset, input wire NetworkSendReady, output Network32Word NetworkSendWord,
+    input wire Clock, input wire Reset,
+    input Network32Word Ethernet_Receive,
+    input wire Ethernet_SendReady, output Network32Word Ethernet_SendWord,
     input wire ToCoreMessageValid, input ToCoreWord ToCoreMessageWord,
     input wire FromCoreQueueAlmostFull, output logic FromCoreMessageValid, output FromCoreWord FromCoreMessageWord,
-    input wire[31:0] UnscrambledRx, input wire[1:0] rxheader_out, input wire rxdatavalid_out, input wire rxheadervalid_out,
+    output BlankOrHBM28x32ReadRequest[31:0] HBMReadRequestWord, input wire[31:0] HBMReadRequestReady,
+    input BlankOrHBM28x32ReadResponse[31:0] HBMReadResponseWord, output wire[31:0] HBMReadResponseReady,
+    output BlankOrHBM28x32WriteRequestAddress[31:0] HBMWriteRequestAddressWord, input wire[31:0] HBMWriteRequestAddressReady,
+    output BlankOrHBM28x32WriteRequestData[31:0] HBMWriteRequestDataWord, input wire[31:0] HBMWriteRequestDataReady,
+    input BlankOrHBM28x32WriteResponse[31:0] HBMWriteResponseWord, output wire[31:0] HBMWriteResponseReady,
     input wire[1:0] satellite_gpio, input wire satellite_uart_rxd, output wire satellite_uart_txd,
     input wire Clock50MHz, input wire Reset50MHz);
 
@@ -17,57 +22,32 @@ typedef struct packed {
   bit[1:0] FromCoreQueueAlmostFull;
   bit FromCoreMessageValid;
   FromCoreWord FromCoreMessageWord;
-  bit NetworkReceiveValid;
-  bit[31:0] NetworkReceiveData;
-  Network32Word NetworkReceiveWithoutFCS;
-} NetworkSendState;
-NetworkSendState NetworkSendCurrent, NetworkSendNext;
-
-wire NetworkReceiveToSendFIFODataValid;
-Network32Word NetworkReceiveToSendFIFODataOut;
-wire NetworkReceiveToSendFIFOReadResetBusy;
-xpm_fifo_async #(.READ_MODE("fwft"), .WRITE_DATA_WIDTH($bits(Network32Word)), .READ_DATA_WIDTH ($bits(Network32Word)), .FIFO_WRITE_DEPTH(16), .USE_ADV_FEATURES("1002")) NetworkReceiveToSendQueue (
-    .rst(NetworkReceiveReset),
-    .wr_clk(NetworkReceiveClock), .wr_en((NetworkReceiveWord.ByteCount != 0) | NetworkReceiveWord.Last), .din(NetworkReceiveWord),
-    .rd_clk(NetworkSendClock), .data_valid(NetworkReceiveToSendFIFODataValid), .rd_en(~NetworkReceiveToSendFIFOReadResetBusy), .rd_rst_busy(NetworkReceiveToSendFIFOReadResetBusy), .dout(NetworkReceiveToSendFIFODataOut));
+} State;
+State Current, Next;
 
 wire ErrorReset;
 wire HostMessageDispatcherFromCoreMessageValid;
 FromCoreWord HostMessageDispatcherFromCoreMessageWord;
 
-assign FromCoreMessageValid = NetworkSendCurrent.FromCoreMessageValid;
-assign FromCoreMessageWord = NetworkSendCurrent.FromCoreMessageWord;
+assign FromCoreMessageValid = Current.FromCoreMessageValid;
+assign FromCoreMessageWord = Current.FromCoreMessageWord;
 
-Network32Word Ethernet_Receive;
 bit Ethernet_Error;
 
 always_comb
 begin
-  NetworkSendNext = NetworkSendCurrent;
-  NetworkSendNext.ToCoreMessageValid = ToCoreMessageValid;
-  NetworkSendNext.ToCoreMessageWord = ToCoreMessageWord;
-  NetworkSendNext.FromCoreQueueAlmostFull = {NetworkSendCurrent.FromCoreQueueAlmostFull[0], FromCoreQueueAlmostFull};
-  NetworkSendNext.FromCoreMessageValid = HostMessageDispatcherFromCoreMessageValid;
-  NetworkSendNext.FromCoreMessageWord = HostMessageDispatcherFromCoreMessageWord;
+  Next = Current;
+  Next.ToCoreMessageValid = ToCoreMessageValid;
+  Next.ToCoreMessageWord = ToCoreMessageWord;
+  Next.FromCoreQueueAlmostFull = {Current.FromCoreQueueAlmostFull[0], FromCoreQueueAlmostFull};
+  Next.FromCoreMessageValid = HostMessageDispatcherFromCoreMessageValid;
+  Next.FromCoreMessageWord = HostMessageDispatcherFromCoreMessageWord;
   Ethernet_Error = 0;
-  Ethernet_Receive = NetworkSendCurrent.NetworkReceiveWithoutFCS;
-  NetworkSendNext.NetworkReceiveWithoutFCS = 0;
-  if (NetworkReceiveToSendFIFODataValid)
-  begin
-    NetworkSendNext.NetworkReceiveValid = !NetworkReceiveToSendFIFODataOut.Last;
-    NetworkSendNext.NetworkReceiveData = NetworkReceiveToSendFIFODataOut.Data;
-    if (NetworkSendCurrent.NetworkReceiveValid)
-    begin
-      NetworkSendNext.NetworkReceiveWithoutFCS.Data = NetworkSendCurrent.NetworkReceiveData;
-      NetworkSendNext.NetworkReceiveWithoutFCS.ByteCount = NetworkReceiveToSendFIFODataOut.ByteCount;
-      NetworkSendNext.NetworkReceiveWithoutFCS.Last = NetworkReceiveToSendFIFODataOut.Last;
-    end
-  end
 end
 
-always_ff @(posedge NetworkSendClock)
+always_ff @(posedge Clock)
 begin
-  NetworkSendCurrent <= NetworkSendReset ? 0 : NetworkSendNext;
+  Current <= Reset ? 0 : Next;
 end
 
 // the rest, including endmodule, appended by generator

@@ -9,13 +9,15 @@ import dsl.flows.sde.models.types.Type;
 import dsl.flows.sde.models.types.TypeReference;
 
 import java.util.LinkedList;
+import java.util.List;
 
 public class Transform {
     public static final String QUEUE = "Queue";
     public static final String RAM = "RandomAccessMemory";
+    public static final String HBM_CHANNEL = "HBMChannel";
 
     public final SourceFilenameAndLocationRange locationRange;
-    public final LinkedList<PortGroup> portGroups;
+    public final List<PortGroup> portGroups;
     public final Port errorPort;
     public final StatementBlock body;
     public final StatementStep entry;
@@ -28,7 +30,7 @@ public class Transform {
     public TypeReference stateAndInputsTypeReference;
     public boolean isInstantiated;
 
-    public Transform(SourceFilenameAndLocationRange locationRange, LinkedList<PortGroup> portGroups,
+    public Transform(SourceFilenameAndLocationRange locationRange, List<PortGroup> portGroups,
                      StatementBlock body, Type errorPortType, IdGenerator idGenerator) {
         this.locationRange = locationRange;
         this.portGroups = portGroups;

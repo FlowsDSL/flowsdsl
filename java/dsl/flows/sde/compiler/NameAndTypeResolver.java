@@ -139,8 +139,8 @@ class NameAndTypeResolver {
     }
 
     private PortGroup resolvePortGroupForPushPopMacros(String portGroupName,
-                                                       SourceFilenameAndLocationRange locationRange,
-                                                       Expression what, PortDirection direction) {
+                                                       SourceFilenameAndLocationRange locationRange, Expression what,
+                                                       PortDirection direction) {
         PortGroup result = transform.findPortGroup(portGroupName);
         if (result == null) {
             compilationErrorList.addError("Port group '" + portGroupName + "' doesn't exist", locationRange);
@@ -261,6 +261,16 @@ class NameAndTypeResolver {
                         if (cast.positionalParameters.length == 0 || !cast.namedParameters.isEmpty()) {
                             compilationErrorList.addError(
                                     "Concatenate function takes at least one positional parameter and no named parameters",
+                                    cast.locationRange);
+                        }
+                    }
+                    case "Constant" -> {
+                        FieldOrParameter value = cast.namedParameters.get("value");
+                        FieldOrParameter width = cast.namedParameters.get("width");
+                        if (!(value != null && value.expression() instanceof ExpressionConstant && width != null &&
+                                width.expression() instanceof ExpressionConstant)) {
+                            compilationErrorList.addError(
+                                    "Constant function requires value and width parameters which both must be constants",
                                     cast.locationRange);
                         }
                     }
@@ -441,8 +451,8 @@ class NameAndTypeResolver {
 
     private PortGroup resolvePortGroupForReadWriteMacros(Transform transform,
                                                          SourceFilenameAndLocationRange portGroupLocationRange,
-                                                         String portGroupName, Expression what,
-                                                         boolean variableLength, boolean isWrite) {
+                                                         String portGroupName, Expression what, boolean variableLength,
+                                                         boolean isWrite) {
         PortGroup portGroupResolved = transform.findPortGroup(portGroupName);
         PortGroup result = null;
         if (portGroupResolved == null) {

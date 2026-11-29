@@ -51,10 +51,18 @@ struct IPHeader {
     Destination: IPAddress;
 }
 
-struct StartTracing {
-}
-
 struct RawUnscrambledEthernetWord {
     Header: Bit[2];
     Data: Bit[64];
 }
+
+struct HBM28x32ReadRequest { Tag: Bit[6]; Address: Bit[28]; LengthMinus1: Bit[4]; }
+oneof BlankOrHBM28x32ReadRequest { Blank, HBM28x32ReadRequest }
+struct HBM28x32ReadResponse { Tag: Bit[6]; Value: Bit[256]; Last: Bit; }
+oneof BlankOrHBM28x32ReadResponse { Blank, HBM28x32ReadResponse }
+struct HBM28x32WriteRequestAddress { Tag: Bit[6]; Address: Bit[28]; LengthMinus1: Bit[4]; }
+oneof BlankOrHBM28x32WriteRequestAddress { Blank, HBM28x32WriteRequestAddress }
+struct HBM28x32WriteRequestData { Value: Bit[256]; Last: Bit; }
+oneof BlankOrHBM28x32WriteRequestData { Blank, HBM28x32WriteRequestData }
+struct HBM28x32WriteResponse { Tag: Bit[6]; }
+oneof BlankOrHBM28x32WriteResponse { Blank, HBM28x32WriteResponse }

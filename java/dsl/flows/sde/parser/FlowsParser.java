@@ -529,7 +529,7 @@ public class FlowsParser {
             case TokenPunctuation cast when (cast.kind == TokenPunctuation.Kind.Exclamation ||
                     cast.kind == TokenPunctuation.Kind.Tilde) -> {
                 consumeNextToken();
-                Expression sub = parseExpression7(idGenerator, null);
+                Expression sub = parseExpression1(idGenerator, null);
                 return new ExpressionUnaryOperator(
                         new SourceFilenameAndLocationRange(filename, start, lastTokenEndLocation),
                         cast.kind == TokenPunctuation.Kind.Exclamation ? ExpressionUnaryOperator.Kind.BooleanNot :

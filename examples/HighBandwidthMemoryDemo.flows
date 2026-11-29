@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Flows author <flows.dsl@proton.me>
+
+struct HostRequest { Address: Bit[16]; }
+oneof BlankOrHostRequest { Blank, HostRequest }
+
+transform RequestProcessorTransform (Inbox: BlankOrHostRequest, HostResponse: BlankOrHBM28x32ReadResponse,
+                                     ReadRequest: BlankOrHBM28x32ReadRequest, ReadResponse: BlankOrHBM28x32ReadResponse,
+                                     WriteRequestAddress: BlankOrHBM28x32WriteRequestAddress, WriteRequestData: BlankOrHBM28x32WriteRequestData,
+                                     WriteResponse: BlankOrHBM28x32WriteResponse) {
+    Bit[5] DataProgress = 0;
+    while (DataProgress != 31) {
+        Bit AddressDone = 0;
+        Bit DataDone = 0;
+        while (!AddressDone || !DataDone) {
+            if (!AddressDone) {
+                WriteRequestAddressWord = HBM28x32WriteRequestAddress{Address: DataProgress};
+                AddressDone = WriteRequestAddressReady;
+            }
+            if (!DataDone) {
+                WriteRequestDataWord = HBM28x32WriteRequestData{Value: DataProgress*13+17, Last: 1};
+                DataDone = WriteRequestDataReady;
+            }
+            step;
+        }
+        HBM28x32WriteResponse HBMWriteResponse = HBM28x32WriteResponse{};
+        BlockingPop(where: WriteResponse, what: HBMWriteResponse);
+        DataProgress = DataProgress+1;
+        step;
+    }
+    while (true) {
+        HostRequest Request = HostRequest{};
+        BlockingPop(where: Inbox, what: Request);
+        BlockingPush(where: ReadRequest, what: HBM28x32ReadRequest{Address: Request.Address});
+        HBM28x32ReadResponse HBMResponse = HBM28x32ReadResponse{};
+        BlockingPop(where: ReadResponse, what: HBMResponse);
+        HostResponse = HBMResponse;
+    }
+}
+
+system {
+    instance RequestProcessor: RequestProcessorTransform;
+    instance RequestProcessorInbox: Queue;
+    wire HostMessageRouter.ToRequestProcessorInbox -> RequestProcessorInbox.Producer;
+    wire with backpressure RequestProcessorInbox.Consumer -> RequestProcessor.Inbox;
+    wire RequestProcessor.HostResponse -> HostMessageRouter.FromRequestProcessor;
+    wire with backpressure RequestProcessor.ReadRequest -> HBM00.ReadRequest;
+    wire with backpressure HBM00.ReadResponse -> RequestProcessor.ReadResponse;
+    wire with backpressure RequestProcessor.WriteRequestAddress -> HBM00.WriteRequestAddress;
+    wire with backpressure RequestProcessor.WriteRequestData -> HBM00.WriteRequestData;
+    wire with backpressure HBM00.WriteResponse -> RequestProcessor.WriteResponse;
+}

@@ -55,10 +55,6 @@ set_property DQS_BIAS TRUE [get_ports "SYSCLK2_P"]
 
 set_property LOC BUFGCE_X0Y109 [get_cells Clock50MHzWizardInstance/inst/clkin1_bufg]
 
-create_pblock pblock_core
-add_cells_to_pblock [get_pblocks pblock_core] [get_cells [list CoreInstance EthernetSerializerDeserializer EthernetScrambler EthernetUnscrambler EthernetPCSAndMACInstance]]
-resize_pblock pblock_core -add {SLICE_X0Y300:SLICE_X94Y479 DSP48E2_X0Y114:DSP48E2_X12Y185 RAMB18_X0Y120:RAMB18_X6Y191 RAMB36_X0Y60:RAMB36_X6Y95 URAM288_X0Y80:URAM288_X0Y127}
-
 create_pblock pblock_pcie
 add_cells_to_pblock [get_pblocks pblock_pcie] [get_cells PCIEInstance]
 resize_pblock pblock_pcie -add {SLICE_X146Y0:SLICE_X232Y180 DSP48E2_X19Y0:DSP48E2_X31Y65 PCIE4CE4_X1Y0:PCIE4CE4_X1Y0 RAMB18_X10Y0:RAMB18_X13Y71 RAMB36_X10Y0:RAMB36_X13Y35 URAM288_X3Y0:URAM288_X4Y47}

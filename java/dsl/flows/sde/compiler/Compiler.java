@@ -98,7 +98,8 @@ public class Compiler {
                 }
                 createStateAndInputTypes(transform, transformEntry.getKey(), typeSorterAndSizer);
             }
-            if (transform != compilationElements.systemArchitecture.hostMessageRouter.resolvedTransform) {
+            if (!(transform.stateAndInputsTypeReference.resolvedType instanceof StructType cast &&
+                    cast.fields.length == 0)) {
                 addType(transform.stateAndInputsTypeReference, transform.locationRange, typeSorterAndSizer);
             }
         }
@@ -154,11 +155,6 @@ public class Compiler {
                     tracingFields.add(new StructType.Field(entry.getKey(),
                             instance.resolvedTransform.stateAndInputsTypeReference));
                 }
-            }
-            if (compilationElements.includeRawEthernetFrames) {
-                tracingFields.add(new StructType.Field("RawUnscrambledEthernet",
-                        new TypeReference(null, "RawUnscrambledEthernetWord",
-                                compilationElements.types.get("RawUnscrambledEthernetWord"), null)));
             }
             tracingTypeReference = new TypeReference(null, "TraceWord",
                     new StructType(tracingFields.toArray(StructType.Field.EMPTY_ARRAY)), null);
@@ -603,6 +599,15 @@ public class Compiler {
                 compilationElements.systemArchitecture.hostMessageRouter.resolvedTransform.portGroups.add(
                         connection.destination.resolvedPortGroup);
             }
+            if ((connection.destination.resolvedInstance.resolvedTransform ==
+                    compilationElements.systemArchitecture.hbmChannelTransform ||
+                    connection.source.resolvedInstance.resolvedTransform ==
+                            compilationElements.systemArchitecture.hbmChannelTransform) &&
+                    connection.kind != Connection.Kind.WireWithBackpressure) {
+                compilationErrorList.addError("Connections to HBMChannel must be of kind wire with backpressure",
+                        connection.destination.locationRange);
+                continue;
+            }
             if (connection.source.resolvedPortGroup != null && connection.destination.resolvedPortGroup != null) {
                 createPorts(connection.source, connection.kind, PortDirection.Output);
                 createPorts(connection.destination, connection.kind, PortDirection.Input);
@@ -638,21 +643,56 @@ public class Compiler {
                 Map.of());
         compilationElements.systemArchitecture.instances.put("HostMessageRouter",
                 compilationElements.systemArchitecture.hostMessageRouter);
-        compilationElements.transforms.put("HostMessageRouterTransform",
-                new Transform(null, new LinkedList<>(), null, compilationElements.BIT_TYPE, new IdGenerator()));
-        compilationElements.systemArchitecture.instances.put("Ethernet",
-                new Instance(null, "EthernetTransform", Map.of()));
-        LinkedList<PortGroup> ethernetPortGroups = new LinkedList<>();
-        TypeReference network32WordTypeReference = new TypeReference(null, "Network32Word",
-                compilationElements.types.get("Network32Word"), null);
-        ethernetPortGroups.add(new PortGroup(null, "Send", network32WordTypeReference));
-        ethernetPortGroups.add(new PortGroup(null, "Receive", network32WordTypeReference));
-        Transform ethernetTransform = new Transform(null, ethernetPortGroups, null, compilationElements.BIT_TYPE,
-                new IdGenerator());
-        ethernetTransform.stateAndInputsTypeReference = new TypeReference(null, "EthernetStateAndInputs",
-                new StructType(new StructType.Field[]{new StructType.Field("Send", network32WordTypeReference),}),
-                null);
-        compilationElements.transforms.put("EthernetTransform", ethernetTransform);
+        Transform hostMessageRouterTransform = new Transform(null, new LinkedList<>(), null,
+                compilationElements.BIT_TYPE, new IdGenerator());
+        hostMessageRouterTransform.stateAndInputsTypeReference = new TypeReference(null, "Blank",
+                compilationElements.BLANK_TYPE, null);
+        compilationElements.transforms.put("HostMessageRouterTransform", hostMessageRouterTransform);
+        for (Connection connection : compilationElements.systemArchitecture.connections) {
+            compilationElements.systemArchitecture.includeEthernet |= (
+                    connection.source.instanceName.equals(Instance.ETHERNET) ||
+                            connection.destination.instanceName.equals(Instance.ETHERNET));
+            compilationElements.systemArchitecture.includeHBM |= (connection.source.instanceName.startsWith("HBM") ||
+                    connection.destination.instanceName.startsWith("HBM"));
+        }
+        if (compilationElements.systemArchitecture.includeHBM) {
+            compilationElements.systemArchitecture.hbmChannelTransform = new Transform(null, Arrays.asList(
+                    new PortGroup(null, "ReadRequest", new TypeReference(null, "BlankOrHBM28x32ReadRequest",
+                            compilationElements.types.get("BlankOrHBM28x32ReadRequest"), null)),
+                    new PortGroup(null, "ReadResponse", new TypeReference(null, "BlankOrHBM28x32ReadResponse",
+                            compilationElements.types.get("BlankOrHBM28x32ReadResponse"), null)),
+                    new PortGroup(null, "WriteRequestAddress",
+                            new TypeReference(null, "BlankOrHBM28x32WriteRequestAddress",
+                                    compilationElements.types.get("BlankOrHBM28x32WriteRequestAddress"), null)),
+                    new PortGroup(null, "WriteRequestData", new TypeReference(null, "BlankOrHBM28x32WriteRequestData",
+                            compilationElements.types.get("BlankOrHBM28x32WriteRequestData"), null)),
+                    new PortGroup(null, "WriteResponse", new TypeReference(null, "BlankOrHBM28x32WriteResponse",
+                            compilationElements.types.get("BlankOrHBM28x32WriteResponse"), null))), null, null,
+                    new IdGenerator());
+            compilationElements.systemArchitecture.hbmChannelTransform.stateAndInputsTypeReference = new TypeReference(
+                    null, "Blank", compilationElements.BLANK_TYPE, null);
+            compilationElements.transforms.put(Transform.HBM_CHANNEL,
+                    compilationElements.systemArchitecture.hbmChannelTransform);
+            for (int channel = 0; channel < SystemArchitecture.HBM_CHANNELS; channel++) {
+                compilationElements.systemArchitecture.instances.put(SystemArchitecture.getHBMChannelInstanceName(channel),
+                        new Instance(null, "HBMChannel", null));
+            }
+        }
+        if (compilationElements.systemArchitecture.includeEthernet) {
+            compilationElements.systemArchitecture.instances.put(Instance.ETHERNET,
+                    new Instance(null, "EthernetTransform", Map.of()));
+            LinkedList<PortGroup> ethernetPortGroups = new LinkedList<>();
+            TypeReference network32WordTypeReference = new TypeReference(null, "Network32Word",
+                    compilationElements.types.get("Network32Word"), null);
+            ethernetPortGroups.add(new PortGroup(null, "Send", network32WordTypeReference));
+            ethernetPortGroups.add(new PortGroup(null, "Receive", network32WordTypeReference));
+            Transform ethernetTransform = new Transform(null, ethernetPortGroups, null, compilationElements.BIT_TYPE,
+                    new IdGenerator());
+            ethernetTransform.stateAndInputsTypeReference = new TypeReference(null, "EthernetStateAndInputs",
+                    new StructType(new StructType.Field[]{new StructType.Field("Send", network32WordTypeReference),}),
+                    null);
+            compilationElements.transforms.put("EthernetTransform", ethernetTransform);
+        }
         compilationElements.systemArchitecture.instances.put("CMSBridge",
                 new Instance(null, "CMSBridgeTransform", Map.of()));
         LinkedList<PortGroup> cmsBridgePorts = new LinkedList<>();

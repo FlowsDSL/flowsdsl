@@ -24,7 +24,6 @@ int main()
     PrintingListener listener;
     std::unique_ptr<TaskQueue> taskQueue = std::make_unique<TaskQueue>();
     fpga::FpgaIO fpgaIO("/dev/fpga_dma_device", listener, "/tmp", taskQueue.get());
-    fpgaIO.SendToHostMessageRouter(fpga::StartTracing{});
     while (true) {
         fpgaIO.Poll();
         taskQueue->execute();

@@ -14,14 +14,13 @@ public class CompilationElements {
     public final TreeMap<String, Transform> transforms = new TreeMap<>();
     public final TreeMap<String, ConstantDeclaration> constants = new TreeMap<>();
     public final TreeMap<String, TreeMap<String, Boolean>> oneOfWrappers = new TreeMap<>();
-    public final boolean includeTracing, includeRawEthernetFrames;
+    public final boolean includeTracing;
     public SystemArchitecture systemArchitecture;
 
     public String[] typeTopologicalOrder;
 
-    public CompilationElements(boolean includeTracing, boolean includeRawEthernetFrames) {
+    public CompilationElements(boolean includeTracing) {
         this.includeTracing = includeTracing;
-        this.includeRawEthernetFrames = includeRawEthernetFrames;
         types.put("Blank", BLANK_TYPE);
         types.put("Bit", BIT_TYPE);
     }

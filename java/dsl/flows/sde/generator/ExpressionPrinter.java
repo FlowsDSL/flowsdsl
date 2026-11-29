@@ -85,6 +85,12 @@ class ExpressionPrinter {
                     printMinMax(cast, (a, b) -> a + ">" + b + "?" + a + ":" + b);
                     return;
                 }
+                case "Constant" -> {
+                    output.append(((ExpressionConstant) cast.namedParameters.get("width").expression()).value)
+                            .append("'d")
+                            .append(((ExpressionConstant) cast.namedParameters.get("value").expression()).value);
+                    return;
+                }
                 case "InternetChecksum" -> {
                     output.append("combineInternetChecksum(");
                     String prefix = "I" + region.suffixForVariables + "_" + location.suffixForVariables + "_" + cast.id;

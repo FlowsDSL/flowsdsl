@@ -1,30 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 Flows author <flows.dsl@proton.me>
-
-`default_nettype none
-
-import Types::*;
-
-module Top (
-    input wire [15:0] pci_exp_rxn,
-    input wire [15:0] pci_exp_rxp,
-    output wire [15:0] pci_exp_txn,
-    output wire [15:0] pci_exp_txp,
-    input wire pcie_mgt_clk_n,
-    input wire pcie_mgt_clk_p,
-    input wire pcie_perstn,
-    input wire[1:0] satellite_gpio,
-    input wire satellite_uart_rxd,
-    output wire satellite_uart_txd,
-    output wire hbm_cattrip,
-    input wire SYSCLK2_P,
-    input wire SYSCLK2_N,
-    input wire SYNCE_CLK_P,
-    input wire SYNCE_CLK_N,
-    input wire[3:0] gt_rxp_in,
-    input wire[3:0] gt_rxn_in,
-    output wire[3:0] gt_txp_out,
-    output wire[3:0] gt_txn_out);
+);
 
 typedef struct packed {
     bit PathActive;
@@ -70,7 +44,6 @@ typedef struct packed {
 
 PCIEState PCIECurrent, PCIENext;
 
-assign hbm_cattrip = 0;
 wire sys_clk;
 wire sys_clk_gt;
 wire PCIEClock;
@@ -136,28 +109,6 @@ ClockWizardBlock50MHz Clock50MHzWizardInstance (
     .resetn(pcie_perstn), .clk_in1(ReferenceClock100MHz), .clk_out1(Clock50MHz), .locked(ClockWizardLocked));
 
 wire Reset50MHz = ~Reset50MHzNegative;
-
-wire NetworkReceiveClock0;
-wire NetworkReceiveReset0;
-Network32Word NetworkReceive0;
-Network32Word NetworkReceive0Swapped;
-wire NetworkSendClock0;
-wire NetworkSendReset0;
-wire NetworkReceiveClock1;
-wire NetworkReceiveReset1;
-wire NetworkReceiveClock2;
-wire NetworkReceiveReset2;
-wire NetworkReceiveClock3;
-wire NetworkReceiveReset3;
-wire NetworkSendClock1;
-wire NetworkSendReset1;
-wire NetworkSendClock2;
-wire NetworkSendReset2;
-wire NetworkSendClock3;
-wire NetworkSendReset3;
-wire NetworkSendReady0;
-Network32Word NetworkSend0;
-Network32Word NetworkSend0Swapped;
 
 logic AXIRequestValid;
 AXIRequest AXIRequestData;
@@ -250,6 +201,8 @@ xpm_fifo_sync #(.READ_MODE("fwft"), .WRITE_DATA_WIDTH($bits(ReadRejection)), .RE
     .wr_clk(PCIEClock), .rst(PCIEReset), .wr_en(PCIECQ.Valid & PCIECQ.User[80] & (PCIECQ.Data[114:112] == 1) & (PCIECQ.Data[78:75] == 0) & AXIReadyForRequest), .din(HostToCardReadRejectionsDataIn),
     .rd_en(PCIECCReady[0] & PCIECurrent.CCArbiter), .data_valid(CCResponseValid[1]), .dout(HostToCardReadRejectionsDataOut));
 
+wire CoreClock;
+wire CoreReset;
 wire ToCoreAlmostFull;
 wire ToCoreFIFOValid;
 wire ToCoreReadResetBusy;
@@ -257,7 +210,7 @@ ToCoreWord ToCoreFIFOOut;
 xpm_fifo_async #(.READ_MODE("fwft"), .WRITE_DATA_WIDTH($bits(ToCoreWord)), .READ_DATA_WIDTH ($bits(ToCoreWord)), .FIFO_WRITE_DEPTH(1024), .PROG_FULL_THRESH(1000), .USE_ADV_FEATURES("1002")) ToCoreQueue (
     .rst(PCIEReset),
     .wr_clk(PCIEClock), .wr_en(PCIECurrent.ToCore.WriteEnable), .din(PCIECurrent.ToCore.StreamIn), .prog_full(ToCoreAlmostFull),
-    .rd_clk(NetworkSendClock0), .data_valid(ToCoreFIFOValid), .rd_en(~ToCoreReadResetBusy), .rd_rst_busy(ToCoreReadResetBusy), .dout(ToCoreFIFOOut));
+    .rd_clk(CoreClock), .data_valid(ToCoreFIFOValid), .rd_en(~ToCoreReadResetBusy), .rd_rst_busy(ToCoreReadResetBusy), .dout(ToCoreFIFOOut));
 wire FromCoreWriteEnable;
 FromCoreWord FromCoreFIFOIn;
 wire FromCoreQueueAlmostFull;
@@ -268,8 +221,8 @@ FromCoreWord FromCoreFIFOOut;
 bit FromCoreWriteEnableRegister;
 FromCoreWord FromCoreFIFOInRegister;
 xpm_fifo_async #(.READ_MODE("fwft"), .WRITE_DATA_WIDTH($bits(FromCoreWord)), .READ_DATA_WIDTH ($bits(FromCoreWord)), .FIFO_WRITE_DEPTH(8192), .PROG_FULL_THRESH(8180), .USE_ADV_FEATURES("1002")) FromCoreQueue (
-    .rst(NetworkSendReset0),
-    .wr_clk(NetworkSendClock0), .wr_en(FromCoreWriteEnableRegister), .din(FromCoreFIFOInRegister), .prog_full(FromCoreQueueAlmostFull),
+    .rst(CoreReset),
+    .wr_clk(CoreClock), .wr_en(FromCoreWriteEnableRegister), .din(FromCoreFIFOInRegister), .prog_full(FromCoreQueueAlmostFull),
     .rd_clk(PCIEClock), .rd_en(~FromCoreReadResetBusy & FromCoreDataReady), .data_valid(FromCoreDataValid), .rd_rst_busy(FromCoreReadResetBusy), .dout(FromCoreFIFOOut));
 
 always_ff @(posedge PCIEClock)
@@ -277,10 +230,10 @@ begin
     PCIECurrent <= PCIEReset ? 0 : PCIENext;
 end
 
-always_ff @(posedge NetworkSendClock0)
+always_ff @(posedge CoreClock)
 begin
-    FromCoreWriteEnableRegister <= NetworkSendReset0 ? 0 : FromCoreWriteEnable;
-    FromCoreFIFOInRegister <= NetworkSendReset0 ? 0 : FromCoreFIFOIn;
+    FromCoreWriteEnableRegister <= CoreReset ? 0 : FromCoreWriteEnable;
+    FromCoreFIFOInRegister <= CoreReset ? 0 : FromCoreFIFOIn;
 end
 
 logic FromCoreOverflow;
@@ -439,118 +392,30 @@ begin
     PCIENext.CCArbiter = PCIECurrent.CCArbiter ^ PCIECCReady[0];
 end
 
-wire[31:0] UnscrambledRx;
-wire[5:0] rxheader_out;
-wire[1:0] rxdatavalid_out;
-wire[1:0] rxheadervalid_out;
+Network32Word Ethernet_Receive;
+Network32Word Ethernet_SendWord;
+wire Ethernet_SendReady;
+
+BlankOrHBM28x32ReadRequest[31:0] HBMReadRequestWord;
+wire[31:0] HBMReadRequestReady;
+BlankOrHBM28x32ReadResponse[31:0] HBMReadResponseWord;
+wire[31:0] HBMReadResponseReady;
+BlankOrHBM28x32WriteRequestAddress[31:0] HBMWriteRequestAddressWord;
+wire[31:0] HBMWriteRequestAddressReady;
+BlankOrHBM28x32WriteRequestData[31:0] HBMWriteRequestDataWord;
+wire[31:0] HBMWriteRequestDataReady;
+BlankOrHBM28x32WriteResponse[31:0] HBMWriteResponseWord;
+wire[31:0] HBMWriteResponseReady;
 
 Core CoreInstance(
-    .NetworkReceiveClock(NetworkReceiveClock0), .NetworkReceiveReset(NetworkReceiveReset0), .NetworkReceiveWord(NetworkReceive0),
-    .NetworkSendClock(NetworkSendClock0), .NetworkSendReset(NetworkSendReset0), .NetworkSendReady(NetworkSendReady0), .NetworkSendWord(NetworkSend0),
+    .Clock(CoreClock), .Reset(CoreReset),
+    .Ethernet_Receive(Ethernet_Receive),
+    .Ethernet_SendWord(Ethernet_SendWord), .Ethernet_SendReady(Ethernet_SendReady),
     .ToCoreMessageValid(ToCoreFIFOValid), .ToCoreMessageWord(ToCoreFIFOOut),
     .FromCoreQueueAlmostFull(FromCoreQueueAlmostFull), .FromCoreMessageValid(FromCoreWriteEnable), .FromCoreMessageWord(FromCoreFIFOIn),
+    .HBMReadRequestWord(HBMReadRequestWord), .HBMReadRequestReady(HBMReadRequestReady), .HBMReadResponseWord(HBMReadResponseWord), .HBMReadResponseReady(HBMReadResponseReady),
+    .HBMWriteRequestAddressWord(HBMWriteRequestAddressWord), .HBMWriteRequestAddressReady(HBMWriteRequestAddressReady),
+    .HBMWriteRequestDataWord(HBMWriteRequestDataWord), .HBMWriteRequestDataReady(HBMWriteRequestDataReady),
+    .HBMWriteResponseWord(HBMWriteResponseWord), .HBMWriteResponseReady(HBMWriteResponseReady),
     .satellite_gpio(satellite_gpio), .satellite_uart_rxd(satellite_uart_rxd), .satellite_uart_txd(satellite_uart_txd),
-    .UnscrambledRx(UnscrambledRx), .rxheader_out(rxheader_out[1:0]), .rxdatavalid_out(rxdatavalid_out[0]), .rxheadervalid_out(rxheadervalid_out[0]),
     .Clock50MHz(Clock50MHz), .Reset50MHz(Reset50MHz));
-
-wire gtwiz_userclk_rx_usrclk2_out;
-wire gtwiz_reset_rx_done_out;
-wire gtwiz_userclk_tx_usrclk2_out;
-wire gtwiz_reset_tx_done_out;
-wire[127:0] gtwiz_userdata_rx_out;
-wire[6:0] SendSequence;
-wire ReceiveSlip;
-
-wire SerializerDeserializerClock;
-
-IBUFDS_GTE4 SerializerDeserializerClockBuffer (
-    .I(SYNCE_CLK_P),
-    .IB(SYNCE_CLK_N),
-    .CEB(0),
-    .O(SerializerDeserializerClock));
-
-assign NetworkReceiveClock0 = gtwiz_userclk_rx_usrclk2_out;
-assign NetworkReceiveReset0 = ~gtwiz_reset_rx_done_out;
-assign NetworkSendClock0 = gtwiz_userclk_tx_usrclk2_out;
-assign NetworkSendReset0 = ~gtwiz_reset_tx_done_out;
-
-wire[5:0] TxHeader0;
-wire[31:0] UnscrambledTx0;
-wire[31:0] ScrambledTx0;
-
-EthernetSerializerDeserializerBlock EthernetSerializerDeserializer (
-    .gtwiz_userclk_tx_reset_in(0),
-    .gtwiz_userclk_rx_reset_in(0),
-    .gtwiz_reset_clk_freerun_in(Clock50MHz),
-    .gtwiz_reset_all_in(Reset50MHz),
-    .gtwiz_reset_tx_pll_and_datapath_in(0),
-    .gtwiz_reset_tx_datapath_in(0),
-    .gtwiz_reset_rx_pll_and_datapath_in(0),
-    .gtwiz_reset_rx_datapath_in(0),
-    .gtwiz_userdata_tx_in({4{ScrambledTx0}}),
-    .gtrefclk00_in(SerializerDeserializerClock),
-    .gtyrxn_in(gt_rxn_in),
-    .gtyrxp_in(gt_rxp_in),
-    .gtwiz_reset_rx_done_out(gtwiz_reset_rx_done_out),
-    .gtwiz_userclk_rx_usrclk2_out(gtwiz_userclk_rx_usrclk2_out),
-    .gtwiz_userdata_rx_out(gtwiz_userdata_rx_out),
-    .gtwiz_reset_tx_done_out(gtwiz_reset_tx_done_out),
-    .gtwiz_userclk_tx_usrclk2_out(gtwiz_userclk_tx_usrclk2_out),
-    .rxdatavalid_out(rxdatavalid_out),
-    .rxheadervalid_out(rxheadervalid_out),
-    .rxgearboxslip_in(ReceiveSlip),
-    .rxheader_out(rxheader_out),
-    .txheader_in({4{TxHeader0}}),
-    .txsequence_in({4{2'b0, SendSequence}}),
-    .gtytxn_out(gt_txn_out),
-    .gtytxp_out(gt_txp_out)
-    );
-
-ScramblerUnscrambler #(.UNSCRAMBLER(0)) EthernetScrambler (
-    .Clock(gtwiz_userclk_tx_usrclk2_out),
-    .Reset(~gtwiz_reset_tx_done_out),
-    .Advance(SendSequence != 32),
-    .DataIn(UnscrambledTx0),
-    .DataOut(ScrambledTx0));
-
-ScramblerUnscrambler #(.UNSCRAMBLER(1)) EthernetUnscrambler (
-    .Clock(gtwiz_userclk_rx_usrclk2_out),
-    .Reset(~gtwiz_reset_rx_done_out),
-    .Advance(rxdatavalid_out[0]),
-    .DataIn(gtwiz_userdata_rx_out[31:0]),
-    .DataOut(UnscrambledRx));
-
-assign NetworkSend0Swapped.Data[7:0] = NetworkSend0.Data[31:24];
-assign NetworkSend0Swapped.Data[15:8] = NetworkSend0.Data[23:16];
-assign NetworkSend0Swapped.Data[23:16] = NetworkSend0.Data[15:8];
-assign NetworkSend0Swapped.Data[31:24] = NetworkSend0.Data[7:0];
-assign NetworkSend0Swapped.ByteCount = NetworkSend0.ByteCount;
-assign NetworkSend0Swapped.Last = NetworkSend0.Last;
-
-assign NetworkReceive0.Data[7:0] = NetworkReceive0Swapped.Data[31:24];
-assign NetworkReceive0.Data[15:8] = NetworkReceive0Swapped.Data[23:16];
-assign NetworkReceive0.Data[23:16] = NetworkReceive0Swapped.Data[15:8];
-assign NetworkReceive0.Data[31:24] = NetworkReceive0Swapped.Data[7:0];
-assign NetworkReceive0.ByteCount = NetworkReceive0Swapped.ByteCount;
-assign NetworkReceive0.Last = NetworkReceive0Swapped.Last;
-
-EthernetPCSAndMAC EthernetPCSAndMACInstance (
-    .SendClock(NetworkSendClock0),
-    .SendReset(NetworkSendReset0),
-    .SendHeader(TxHeader0),
-    .SendSequenceOut(SendSequence),
-    .SendReady(NetworkSendReady0),
-    .SendDataWord(UnscrambledTx0),
-    .SendWord(NetworkSend0Swapped),
-    .ReceiveClock(NetworkReceiveClock0),
-    .ReceiveReset(NetworkReceiveReset0),
-    .ReceiveHeaderValid(rxheadervalid_out[0]),
-    .ReceiveHeaderWord(rxheader_out[1:0]),
-    .ReceiveDataValid(rxdatavalid_out[0]),
-    .ReceiveDataWord(UnscrambledRx),
-    .ReceiveWord(NetworkReceive0Swapped),
-    .ReceiveSlip(ReceiveSlip));
-
-endmodule
-
-`default_nettype wire

@@ -82,7 +82,7 @@ public class Launcher {
                 throw new RuntimeException(
                         "Please set build path, vivado path and project path in interactive mode before using batch mode");
             }
-            CompilationElements compilationElements = new CompilationElements(includeTracing, false);
+            CompilationElements compilationElements = new CompilationElements(includeTracing);
             new FlowsParser("base.flows", LineSplitter.splitLines(
                     Files.readString(Path.of(ResourceAnchor.class.getResource("flows/base.flows").toURI()))),
                     false).parse(compilationElements);

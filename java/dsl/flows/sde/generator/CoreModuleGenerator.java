@@ -7,42 +7,19 @@ import dsl.flows.sde.models.*;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.util.ArrayList;
 import java.util.Map;
+import java.util.TreeMap;
 
 public class CoreModuleGenerator {
     static void generateCoreModule(String outputDirectory, CompilationElements compilationElements) throws IOException {
         try (PrintStream top = new PrintStream(outputDirectory + "/Core.sv")) {
             Generator.include(top, "verilog/CorePreamble.sv");
-            if (compilationElements.includeRawEthernetFrames) {
-                top.println("""
-                        logic[33:0] RawUnscrambledEthernetReceiveSideReg;
-                        wire RawUnscrambledEthernetFIFOReadResetBusy;
-                        wire[65:0] RawUnscrambledEthernetFIFODataOut;
-                        wire RawUnscrambledEthernetFIFODataValid;
-                        logic[65:0] RawUnscrambledEthernetSendSideReg;
-                        
-                        xpm_fifo_async #(.READ_MODE("fwft"), .WRITE_DATA_WIDTH(66), .READ_DATA_WIDTH (66), .FIFO_WRITE_DEPTH(16), .USE_ADV_FEATURES("1002")) RawUnscrambledEthernetQueue (
-                            .rst(NetworkReceiveReset),
-                            .wr_clk(NetworkReceiveClock), .wr_en(rxdatavalid_out & !rxheadervalid_out), .din({RawUnscrambledEthernetReceiveSideReg[32+:2], UnscrambledRx, RawUnscrambledEthernetReceiveSideReg[0+:32]}),
-                            .rd_clk(NetworkSendClock), .rd_en(~RawUnscrambledEthernetFIFOReadResetBusy), .rd_rst_busy(RawUnscrambledEthernetFIFOReadResetBusy), .data_valid(RawUnscrambledEthernetFIFODataValid), .dout(RawUnscrambledEthernetFIFODataOut));
-                        
-                        always_ff @(posedge NetworkReceiveClock)
-                        begin
-                            RawUnscrambledEthernetReceiveSideReg <= NetworkReceiveReset ? 0 : {rxheadervalid_out ? rxheader_out : RawUnscrambledEthernetReceiveSideReg[32+:2],
-                                rxdatavalid_out & rxheadervalid_out ? UnscrambledRx : RawUnscrambledEthernetReceiveSideReg[0+:32]};
-                        end
-                        
-                        always_ff @(posedge NetworkSendClock)
-                        begin
-                            RawUnscrambledEthernetSendSideReg <= NetworkSendReset ? 0 : (RawUnscrambledEthernetFIFODataValid ? RawUnscrambledEthernetFIFODataOut : RawUnscrambledEthernetSendSideReg);
-                        end
-                        """);
-            }
             if (compilationElements.includeTracing) {
                 top.println("TraceWord Trace;");
             }
             for (Map.Entry<String, Instance> entry : compilationElements.systemArchitecture.instances.entrySet()) {
-                if (entry.getKey().equals("Ethernet")) {
+                if (entry.getKey().equals(Instance.ETHERNET)) {
                     continue;
                 }
                 for (PortGroup portGroup : entry.getValue().resolvedTransform.portGroups) {
@@ -57,21 +34,23 @@ public class CoreModuleGenerator {
                     }
                 }
             }
-            for (Connection connection : compilationElements.systemArchitecture.connections) {
-                if (connection.destination.instanceName.equals("Ethernet") &&
-                        connection.destination.portGroupName.equals("Send")) {
-                    if (compilationElements.includeTracing) {
-                        top.println("assign Trace.Ethernet.Send = " + connection.getFullSourceName() + "Word;");
-                    }
-                    top.println("assign NetworkSendWord = " + connection.getFullSourceName() + "Word;");
-                    if (compilationElements.includeRawEthernetFrames) {
-                        top.println("assign Trace.RawUnscrambledEthernet = RawUnscrambledEthernetSendSideReg;");
-                    }
-                    top.println("assign " + connection.getFullSourceName() + "Ready = NetworkSendReady;");
+            if (compilationElements.systemArchitecture.includeEthernet) {
+                ArrayList<Connection> ethernetConnections = compilationElements.systemArchitecture.instances.get(
+                        Instance.ETHERNET).connectionsWithInstanceAsDestination;
+                if (ethernetConnections.size() != 1 ||
+                        !ethernetConnections.getFirst().destination.portGroupName.equals("Send")) {
+                    throw new RuntimeException("Internal error, Ethernet missing port group 'Send'");
                 }
+                Connection connection = ethernetConnections.getFirst();
+                if (compilationElements.includeTracing) {
+                    top.println("assign Trace.Ethernet.Send = " + connection.getFullSourceName() + "Word;");
+                }
+                top.println("assign Ethernet_SendWord = " + connection.getFullSourceName() + "Word;");
+                top.println("assign " + connection.getFullSourceName() + "Ready = Ethernet_SendReady;");
             }
             for (Map.Entry<String, Instance> entry : compilationElements.systemArchitecture.instances.entrySet()) {
-                if (entry.getKey().equals("Ethernet")) {
+                if (entry.getKey().equals(Instance.ETHERNET) || entry.getValue().resolvedTransform ==
+                        compilationElements.systemArchitecture.hbmChannelTransform) {
                     continue;
                 }
                 top.print(entry.getValue().transformName);
@@ -83,9 +62,9 @@ public class CoreModuleGenerator {
                     top.print(" #(.VALUE_WIDTH(" + entry.getValue().inferredRAMValueType.totalBits() +
                             "), .ADDRESS_WIDTH(" + entry.getValue().inferredAddressWidth + "))");
                 }
-                top.print(" " + entry.getKey() + "\n  (.Clock(NetworkSendClock)");
+                top.print(" " + entry.getKey() + "\n  (.Clock(Clock)");
                 if (!entry.getValue().transformName.equals(Transform.RAM)) {
-                    top.print(", .SystemReset(NetworkSendReset), .ErrorResetIn(ErrorReset)");
+                    top.print(", .SystemReset(Reset), .ErrorResetIn(ErrorReset)");
                 }
                 if (entry.getKey().equals("CMSBridge")) {
                     top.print(
@@ -93,9 +72,9 @@ public class CoreModuleGenerator {
                 }
                 if (entry.getValue() == compilationElements.systemArchitecture.hostMessageRouter) {
                     top.print(
-                            ",\n    .ToCoreMessageValid(NetworkSendCurrent.ToCoreMessageValid), .ToCoreMessageWord(NetworkSendCurrent.ToCoreMessageWord)");
+                            ",\n    .ToCoreMessageValid(Current.ToCoreMessageValid), .ToCoreMessageWord(Current.ToCoreMessageWord)");
                     top.print(
-                            ",\n    .FromCoreQueueAlmostFull(NetworkSendCurrent.FromCoreQueueAlmostFull[1]), .FromCoreMessageValid(HostMessageDispatcherFromCoreMessageValid), .FromCoreMessageWord(HostMessageDispatcherFromCoreMessageWord)");
+                            ",\n    .FromCoreQueueAlmostFull(Current.FromCoreQueueAlmostFull[1]), .FromCoreMessageValid(HostMessageDispatcherFromCoreMessageValid), .FromCoreMessageWord(HostMessageDispatcherFromCoreMessageWord)");
                     for (Map.Entry<String, Instance> instanceEntry : compilationElements.systemArchitecture.instances.entrySet()) {
                         if (instanceEntry.getValue().resolvedTransform.errorPort != null) {
                             top.print(",\n    ." + instanceEntry.getKey() + "Error(" + instanceEntry.getKey() +
@@ -140,10 +119,39 @@ public class CoreModuleGenerator {
                 }
                 top.println(");");
             }
+            if (compilationElements.systemArchitecture.includeHBM) {
+                for (int channel = 0; channel < SystemArchitecture.HBM_CHANNELS; channel++) {
+                    Instance instance = compilationElements.systemArchitecture.instances.get(
+                            SystemArchitecture.getHBMChannelInstanceName(channel));
+                    Map<String, Connection> connectionMap = new TreeMap<>();
+                    for (Connection connection : instance.connectionsWithInstanceAsDestination) {
+                        connectionMap.put(connection.destination.portGroupName, connection);
+                    }
+                    for (Connection connection : instance.connectionsWithInstanceAsSource) {
+                        connectionMap.put(connection.source.portGroupName, connection);
+                    }
+                    for (PortGroup portGroup : instance.resolvedTransform.portGroups) {
+                        assignHBMPort(top, portGroup.portA, connectionMap.get(portGroup.name), "Word", channel);
+                        assignHBMPort(top, portGroup.portB, connectionMap.get(portGroup.name), "Ready", channel);
+                    }
+                }
+            }
             top.println("""
                     endmodule
                     `default_nettype wire
                     """);
+        }
+    }
+
+    private static void assignHBMPort(PrintStream top, Port port, Connection connection, String portNameSuffix,
+                                      int channel) {
+        if (port.direction == PortDirection.Input) {
+            top.println("assign HBM" + port.name + "[" + channel + "] = " +
+                    (connection != null ? connection.getFullSourceName() + portNameSuffix : "0") + ";");
+        } else if (connection != null) {
+            top.println(
+                    "assign " + connection.getFullSourceName() + portNameSuffix + " = HBM" + port.name + "[" + channel +
+                            "];");
         }
     }
 }

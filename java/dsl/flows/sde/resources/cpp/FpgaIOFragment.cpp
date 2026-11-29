@@ -61,6 +61,8 @@
             ReportReceiverField.queueReader += 2;
             ReportReceiverField.nextLimitUpdateByTime = timeout;
             ReportReceiverField.nextLimitUpdateByPointer = 0x10000;
+            CommandSenderField.write(0, 1);
+            CommandSenderField.flush();
             return;
         }
     }

@@ -213,7 +213,6 @@ public class MessageEncoders {
                     FpgaIO(const std::string& deviceName, Listener& listener, const std::string& tracingPath, TaskQueue* taskQueue);
                     void Poll();
                     uint32_t GetReaderPointer() const;
-                    void SendToHostMessageRouter(const StartTracing& message);
                 """);
         for (Connection connection : hostMessageRouter.connectionsWithInstanceAsSource) {
             headerBuilderB.append("    void SendTo").append(connection.destination.instanceName).append("(const ")
@@ -427,10 +426,6 @@ public class MessageEncoders {
         if (compilationElements.includeTracing) {
             implementationBuilderC.append("}\n");
         }
-        implementationBuilderB.append(
-                        "void FpgaIO::SendToHostMessageRouter(const StartTracing& message) { CommandSenderField.write(0, ")
-                .append(Math.max(compilationElements.systemArchitecture.toCoreDestinationBits, 1))
-                .append("); CommandSenderField.flush(); }\n");
         for (Connection connection : hostMessageRouter.connectionsWithInstanceAsSource) {
             implementationBuilderB.append("void FpgaIO::SendTo").append(connection.destination.instanceName)
                     .append("(const ").append(connection.destination.resolvedPortGroup.nonBlankTypeReference.name)

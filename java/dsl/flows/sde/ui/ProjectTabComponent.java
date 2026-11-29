@@ -170,7 +170,7 @@ public final class ProjectTabComponent extends JPanel implements ActionListener,
 
     public EditorComponent.Highlighting generateHighlighting(String[] sourceText) {
         try {
-            compilationElements = new CompilationElements(includeTraceCheckbox.isSelected(), false);
+            compilationElements = new CompilationElements(includeTraceCheckbox.isSelected());
             boolean compileEnabled;
             LinkedList<EditorComponent.Underline> underlines = new LinkedList<>();
             try {
